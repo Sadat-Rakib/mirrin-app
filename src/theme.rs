@@ -582,7 +582,9 @@ impl ThemeColors {
             }
         }
         tokens.model_picker_bg = picker_bg.unwrap_or(
-            if scheme == PaletteScheme::Mirrin && mode.is_dark() && tokens.card_bg == default_card_bg
+            if scheme == PaletteScheme::Mirrin
+                && mode.is_dark()
+                && tokens.card_bg == default_card_bg
             {
                 tokens.model_picker_bg
             } else {

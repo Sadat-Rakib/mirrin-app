@@ -2436,7 +2436,10 @@ mod tests {
         for entry in std::fs::read_dir(directory).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
             assert!(!name.contains(".mirrin-stage-"), "left staged file: {name}");
-            assert!(!name.contains(".mirrin-backup-"), "left backup file: {name}");
+            assert!(
+                !name.contains(".mirrin-backup-"),
+                "left backup file: {name}"
+            );
             assert!(
                 !name.contains(".mirrin-assets-stage-"),
                 "left asset stage: {name}"

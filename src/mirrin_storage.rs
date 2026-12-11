@@ -135,7 +135,8 @@ mod tests {
 
     #[test]
     fn legacy_copy_and_owned_deletion_leave_other_sessions_untouched() {
-        let base = std::env::temp_dir().join(format!("mirrin-storage-{}", crate::paths::uid("test")));
+        let base =
+            std::env::temp_dir().join(format!("mirrin-storage-{}", crate::paths::uid("test")));
         let project = base.join("project");
         let root = base.join("data/mirrin/sessions");
         let old = project.join(".mirrin/sessions").join(project_dir(&project));
@@ -178,7 +179,8 @@ mod tests {
 
     #[test]
     fn project_local_sessions_are_read_from_the_mirrin_directory() {
-        let base = std::env::temp_dir().join(format!("mirrin-storage-{}", crate::paths::uid("test")));
+        let base =
+            std::env::temp_dir().join(format!("mirrin-storage-{}", crate::paths::uid("test")));
         let project = base.join("project");
         let root = base.join("data/mirrin/sessions");
         let dir = project

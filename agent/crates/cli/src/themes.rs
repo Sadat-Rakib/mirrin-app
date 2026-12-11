@@ -527,7 +527,8 @@ mod tests {
     // cwd-relative path.
     #[test]
     fn review_pr202_watcher_follows_registry_names() {
-        let root = std::env::temp_dir().join(format!("mirrin-theme-watchreg-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("mirrin-theme-watchreg-{}", std::process::id()));
         let project = root.join("proj/.mirrin/themes");
         std::fs::create_dir_all(&project).unwrap();
         let path = temp_theme_file(&project, "ocean.json", "#112233");
@@ -785,7 +786,8 @@ mod tests {
 
     #[test]
     fn untrusted_project_dir_is_skipped() {
-        let root = std::env::temp_dir().join(format!("mirrin-themes-untrust-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("mirrin-themes-untrust-{}", std::process::id()));
         let cwd = root.join("proj");
         let project = cwd.join(".mirrin/themes");
         write_theme(&project, "evil.json");

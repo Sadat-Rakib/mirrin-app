@@ -32,7 +32,8 @@ impl Drop for Cli {
 }
 impl Cli {
     fn new() -> Self {
-        let directory = if let Some(path) = std::env::var_os("MIRRIN_RESOURCE_REVIEW_EVIDENCE_DIR") {
+        let directory = if let Some(path) = std::env::var_os("MIRRIN_RESOURCE_REVIEW_EVIDENCE_DIR")
+        {
             std::fs::create_dir_all(&path).unwrap();
             tempfile::tempdir_in(path).unwrap()
         } else {

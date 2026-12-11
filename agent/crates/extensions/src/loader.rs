@@ -1125,7 +1125,8 @@ fn mark(path: &str, bytes: &[u8]) {
     /// slot. The current host must still dispatch to it, with no control.
     #[test]
     fn legacy_oauth_slot_from_an_older_plugin_reaches_the_host() {
-        let marker = std::env::temp_dir().join(format!("mirrin-oauth-legacy-{}", std::process::id()));
+        let marker =
+            std::env::temp_dir().join(format!("mirrin-oauth-legacy-{}", std::process::id()));
         let _ = fs::remove_file(&marker);
         let offset = std::mem::offset_of!(plugin_sdk::PluginApi, register_oauth_provider);
         let fixture = build_cdylib_fixture(
@@ -1216,7 +1217,8 @@ pub extern "C" fn mirrin_plugin_register(api: *const u8) -> i32 {{
     /// across the real cdylib boundary.
     #[test]
     fn cancellable_oauth_slot_delivers_host_cancellation_across_the_abi() {
-        let marker = std::env::temp_dir().join(format!("mirrin-oauth-cancel-{}", std::process::id()));
+        let marker =
+            std::env::temp_dir().join(format!("mirrin-oauth-cancel-{}", std::process::id()));
         let _ = fs::remove_file(&marker);
         let fixture = cancellable_oauth_fixture("oauth_cancellable_slot", &marker);
         let session = load_session_mixed(
@@ -1268,7 +1270,8 @@ pub extern "C" fn mirrin_plugin_register(api: *const u8) -> i32 {{
     /// share one mapping for the same path; the keepalive count is what is pinned.)
     #[test]
     fn cancellable_oauth_call_survives_a_reload_and_still_cancels() {
-        let marker = std::env::temp_dir().join(format!("mirrin-oauth-reload-{}", std::process::id()));
+        let marker =
+            std::env::temp_dir().join(format!("mirrin-oauth-reload-{}", std::process::id()));
         let _ = fs::remove_file(&marker);
         let fixture = cancellable_oauth_fixture("oauth_cancellable_reload", &marker);
         let load = || {
@@ -1381,7 +1384,8 @@ pub extern "C" fn mirrin_plugin_register(api: *const u8) -> i32 {{
     /// the keepalive is released only once the call has returned.
     #[test]
     fn cancellable_oauth_call_survives_an_unload_and_releases_the_library_after_return() {
-        let marker = std::env::temp_dir().join(format!("mirrin-oauth-unload-{}", std::process::id()));
+        let marker =
+            std::env::temp_dir().join(format!("mirrin-oauth-unload-{}", std::process::id()));
         let _ = fs::remove_file(&marker);
         let fixture = cancellable_oauth_fixture("oauth_cancellable_unload", &marker);
         let session = load_session_mixed(

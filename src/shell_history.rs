@@ -193,7 +193,8 @@ mod tests {
     use super::*;
 
     fn write_temp(name: &str, contents: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("mirrin-history-{}-{name}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("mirrin-history-{}-{name}", std::process::id()));
         std::fs::write(&path, contents).expect("write history fixture");
         path
     }

@@ -161,7 +161,10 @@ pub(crate) fn run_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         State::Current => println!("Mirrin {} is up to date.", env!("CARGO_PKG_VERSION")),
         State::External(message) => println!("{message}"),
         State::Available(update) if check_only => {
-            println!("Mirrin {} is available. Run `mirrin update`.", update.version());
+            println!(
+                "Mirrin {} is available. Run `mirrin update`.",
+                update.version()
+            );
         }
         State::Available(update) => {
             println!("Installing Mirrin {}…", update.version());
@@ -348,7 +351,9 @@ pub fn apply(update: Update) -> Result<Ready> {
 }
 
 pub fn apply_with_progress(update: Update, mut report: impl FnMut(Transfer)) -> Result<Ready> {
-    let temp = tempfile::Builder::new().prefix("mirrin-update-").tempdir()?;
+    let temp = tempfile::Builder::new()
+        .prefix("mirrin-update-")
+        .tempdir()?;
     let mut config = EngineConfig::new(Version::parse(env!("CARGO_PKG_VERSION"))?)
         .verification(Verification::Checksum)
         .install_root(&update.root)
@@ -524,7 +529,11 @@ mod tests {
         let exe = Path::new("mirrin");
         for (os, arch, name) in [
             ("linux", "x86_64", "mirrin-x86_64-unknown-linux-gnu.tar.gz"),
-            ("linux", "aarch64", "mirrin-aarch64-unknown-linux-gnu.tar.gz"),
+            (
+                "linux",
+                "aarch64",
+                "mirrin-aarch64-unknown-linux-gnu.tar.gz",
+            ),
             ("macos", "x86_64", "mirrin-x86_64-apple-darwin.tar.gz"),
             ("macos", "aarch64", "mirrin-aarch64-apple-darwin.tar.gz"),
             ("windows", "x86_64", "mirrin-x86_64-pc-windows-msvc.exe"),

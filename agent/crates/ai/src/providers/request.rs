@@ -145,7 +145,10 @@ mod tests {
                 serde_json::from_slice::<String>(bytes).unwrap(),
                 "history 🐈\n".repeat(4096)
             );
-            assert_eq!(request.headers()["content-type"], "application/x-mirrin-json");
+            assert_eq!(
+                request.headers()["content-type"],
+                "application/x-mirrin-json"
+            );
             assert_eq!(request.headers()["x-test"], "kept");
             assert_eq!(request.timeout(), Some(&std::time::Duration::from_secs(7)));
         }

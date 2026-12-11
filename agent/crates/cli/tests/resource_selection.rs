@@ -252,7 +252,11 @@ async fn concurrent_native_hosts_exact_model_input_invocation_none_and_restart()
         );
     }
     std::fs::create_dir_all(root.join(".mirrin/packages/a/extensions")).unwrap();
-    std::fs::copy(&fixture, root.join(".mirrin/packages/a/extensions").join(dll)).unwrap();
+    std::fs::copy(
+        &fixture,
+        root.join(".mirrin/packages/a/extensions").join(dll),
+    )
+    .unwrap();
     put(root.join(".mirrin/packages.json"), json!({"packages":[
         {"name":"a","version":"1","source":"fixture","cargo_package":"plugin-stub","artifacts":[dll]},
         {"name":"b","version":"1","source":"fixture","cargo_package":"none","artifacts":[]},

@@ -73,12 +73,12 @@ mod git_workspace;
 mod integrations;
 mod local_storage;
 mod logos;
-mod paths;
-mod project_diff;
-mod session_context;
 #[cfg(unix)]
 mod mirrin_compat;
 mod mirrin_storage;
+mod paths;
+mod project_diff;
+mod session_context;
 use terminal::pty_session;
 mod desktop_dictation;
 mod local_cleanup;

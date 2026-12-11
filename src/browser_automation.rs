@@ -263,7 +263,9 @@ pub(crate) async fn execute(turn: &Turn, args: Value) -> Result<Reply, String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
-        .ok_or("Include @browser in the current Agent chat request to use Mirrin's Browser pane.")?;
+        .ok_or(
+            "Include @browser in the current Agent chat request to use Mirrin's Browser pane.",
+        )?;
     let timeout = if matches!(command, Command::Open { .. }) {
         185
     } else {

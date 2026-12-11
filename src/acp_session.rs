@@ -86,7 +86,8 @@ pub(crate) async fn clean_up_dictation(
                 )
                 .await?;
                 let (mut session, _) =
-                    Session::open_wire(agent, wire, scratch.path(), Some("mirrin-dictation")).await?;
+                    Session::open_wire(agent, wire, scratch.path(), Some("mirrin-dictation"))
+                        .await?;
                 session.clean_up_dictation(model, transcript).await
             }
             DictationCleanup::Unavailable => {

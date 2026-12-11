@@ -719,7 +719,11 @@ detached
 
         let wt = create_worktree(&repo, &wt_root, None).expect("create worktree");
         assert!(wt.path.is_dir());
-        assert!(wt.branch.as_deref().is_some_and(|b| b.starts_with("mirrin/")));
+        assert!(
+            wt.branch
+                .as_deref()
+                .is_some_and(|b| b.starts_with("mirrin/"))
+        );
         assert_eq!(detect_git_branch(&wt.path), wt.branch);
 
         let wt_snap = inspect(&wt.path);

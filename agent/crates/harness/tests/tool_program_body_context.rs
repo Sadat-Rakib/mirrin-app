@@ -518,7 +518,13 @@ async fn recovery_preserves_never_replay_and_noncustom_boundaries() {
             )
             .await;
         }
-        custom(&session, "child", "mirrin.tool_program.child.begin.v1", false).await;
+        custom(
+            &session,
+            "child",
+            "mirrin.tool_program.child.begin.v1",
+            false,
+        )
+        .await;
         archives(&session).await;
         session.drain().await;
         drop(session);

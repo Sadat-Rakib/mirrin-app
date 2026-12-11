@@ -765,7 +765,8 @@ impl Drop for AgentBridge {
 
 pub(crate) fn rpc_backend_requested() -> bool {
     static REQUESTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var("MIRRIN_AGENT_BACKEND").is_ok_and(|backend| backend.eq_ignore_ascii_case("rpc"))
+        std::env::var("MIRRIN_AGENT_BACKEND")
+            .is_ok_and(|backend| backend.eq_ignore_ascii_case("rpc"))
     });
     *REQUESTED
 }

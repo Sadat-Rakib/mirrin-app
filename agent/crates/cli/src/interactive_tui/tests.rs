@@ -1537,7 +1537,10 @@ fn package_updates_render_without_an_mirrin_update() {
         assert_eq!(chat.child_count(), 1);
         let plain = strip_ansi(&chat.render(80).join("\n"));
         assert!(plain.contains("Package Update Available"), "{plain}");
-        assert!(plain.contains("mirrin-im-message 0.1.9 -> 0.1.10"), "{plain}");
+        assert!(
+            plain.contains("mirrin-im-message 0.1.9 -> 0.1.10"),
+            "{plain}"
+        );
         assert!(plain.contains(&package_notice.command), "{plain}");
         assert!(
             !plain.contains(&format!("{}.", package_notice.command)),

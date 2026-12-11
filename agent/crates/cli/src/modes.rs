@@ -3182,7 +3182,10 @@ mod tests {
             "sessionId": session_id, "leafId": leaf_id,
             "customType": "mirrin.value", "entryId": null
         });
-        for key in ["mirrin.resource-selection.v1", "mirrin.resource-inventory.v1"] {
+        for key in [
+            "mirrin.resource-selection.v1",
+            "mirrin.resource-inventory.v1",
+        ] {
             for value in [serde_json::Value::Null, serde_json::json!({"forged":true})] {
                 for scoped in [false, true] {
                     let mut request = serde_json::json!({
@@ -3233,7 +3236,10 @@ mod tests {
             .get_session_branch(serde_json::json!({"customTypes":["mirrin.value"]}))
             .await
             .unwrap();
-        for key in ["mirrin.resource-selection.v1", "mirrin.resource-inventory.v1"] {
+        for key in [
+            "mirrin.resource-selection.v1",
+            "mirrin.resource-inventory.v1",
+        ] {
             let forged = serde_json::json!({
                 "customType":"mirrin.value", "data":{"key":key,"value":{}},
                 "expected":{"sessionId":values["sessionId"],"leafId":values["leafId"],"customType":"mirrin.value","entryId":null}

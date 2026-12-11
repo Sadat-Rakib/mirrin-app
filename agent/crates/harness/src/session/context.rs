@@ -144,7 +144,8 @@ pub(crate) fn build_session_context_owned(
         return build_session_context(&path_entries, options);
     }
 
-    let diagnostics = std::env::var_os("MIRRIN_AGENT_DIAGNOSTICS").is_some_and(|value| value != "0");
+    let diagnostics =
+        std::env::var_os("MIRRIN_AGENT_DIAGNOSTICS").is_some_and(|value| value != "0");
     let started = diagnostics.then(Instant::now);
     let path_entry_count = path_entries.len();
     let mut ctx = derive_session_context_state(path_entries.iter().rev());
@@ -202,7 +203,8 @@ pub(crate) fn build_session_context_owned(
 /// owns the entries, so only model-visible messages and retained-tail messages
 /// are cloned; old entries before the latest compaction are never cloned.
 pub(crate) fn build_session_context_from_borrowed(path_entries: &[&Entry]) -> SessionContext {
-    let diagnostics = std::env::var_os("MIRRIN_AGENT_DIAGNOSTICS").is_some_and(|value| value != "0");
+    let diagnostics =
+        std::env::var_os("MIRRIN_AGENT_DIAGNOSTICS").is_some_and(|value| value != "0");
     let started = diagnostics.then(Instant::now);
     let mut ctx = derive_session_context_state(path_entries.iter().copied().rev());
     let start = path_entries
@@ -374,7 +376,8 @@ pub fn build_session_context(
     path_entries: &[Entry],
     options: &SessionContextBuildOptions,
 ) -> SessionContext {
-    let diagnostics = std::env::var_os("MIRRIN_AGENT_DIAGNOSTICS").is_some_and(|value| value != "0");
+    let diagnostics =
+        std::env::var_os("MIRRIN_AGENT_DIAGNOSTICS").is_some_and(|value| value != "0");
     let started = diagnostics.then(Instant::now);
     let mut ctx = derive_session_context_state(path_entries.iter().rev());
     let context_entries = context_entries(path_entries, options);

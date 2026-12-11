@@ -25,7 +25,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(2_049);
     let samples: usize = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(200);
 
-    let dir = std::env::temp_dir().join(format!("mirrin-bench-autocomplete-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("mirrin-bench-autocomplete-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     // A mix of names that share a prefix so the filter does real work.
     for i in 0..entries {

@@ -843,7 +843,9 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), ConfigError>
     })?;
     let tmp = dir.join(format!(
         ".{}.{}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("mirrin"),
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("mirrin"),
         uuid::Uuid::new_v4().simple()
     ));
     let mut options = std::fs::OpenOptions::new();

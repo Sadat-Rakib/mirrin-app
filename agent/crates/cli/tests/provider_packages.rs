@@ -195,7 +195,10 @@ fn auth_check_uses_package_policy_precedence_and_provider_isolation() {
 
 #[test]
 fn auth_check_honors_anonymous_packages_and_logout_keeps_environment_keys() {
-    for (library_name, provider) in [("mirrin_providers", "proxy"), ("mirrin_providers", "llama-cpp")] {
+    for (library_name, provider) in [
+        ("mirrin_providers", "proxy"),
+        ("mirrin_providers", "llama-cpp"),
+    ] {
         let Some(library) = library(library_name) else {
             continue;
         };

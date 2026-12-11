@@ -318,7 +318,8 @@ mod tests {
 
     #[tokio::test]
     async fn returns_rust_debugging_guide() {
-        let output = execute(serde_json::json!({"topic": "debugging", "query": "mirrin dev"})).await;
+        let output =
+            execute(serde_json::json!({"topic": "debugging", "query": "mirrin dev"})).await;
         assert!(output.contains("mirrin dev"));
         assert!(output.contains("cdylib"));
     }
@@ -354,7 +355,8 @@ mod tests {
 
     #[tokio::test]
     async fn returns_extension_authoring_practices() {
-        let output = execute(serde_json::json!({"topic": "authoring", "query": "mirrin dev"})).await;
+        let output =
+            execute(serde_json::json!({"topic": "authoring", "query": "mirrin dev"})).await;
         assert!(output.contains("mirrin dev"));
 
         // The cdylib build contract is a separate section from the `mirrin`
@@ -496,7 +498,8 @@ mod tests {
     /// misses.
     #[tokio::test]
     async fn review_issue14_existing_single_term_queries_still_hit() {
-        let output = execute(serde_json::json!({"topic": "debugging", "query": "mirrin dev"})).await;
+        let output =
+            execute(serde_json::json!({"topic": "debugging", "query": "mirrin dev"})).await;
         assert!(output.contains("Matches for `mirrin dev`"), "{output}");
         assert!(output.contains("mirrin dev"), "{output}");
     }

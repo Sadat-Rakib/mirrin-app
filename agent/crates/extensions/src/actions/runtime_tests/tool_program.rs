@@ -52,7 +52,11 @@ impl AgentTool for Probe {
                 1
             );
             let key = invocation.invocation_key().unwrap();
-            let (rc, result) = invoke(&invocation, op, json!({"op":"list","__mirrinRuntimeKey":key}));
+            let (rc, result) = invoke(
+                &invocation,
+                op,
+                json!({"op":"list","__mirrinRuntimeKey":key}),
+            );
             assert_eq!(rc, 0);
             assert_eq!(result["protocolVersion"], 1);
             assert_eq!(result["tools"], json!([]));
@@ -68,7 +72,12 @@ impl AgentTool for Probe {
             driver_signal.cancel();
             assert!(invocation.resolve_content_parts(vec![]).is_err());
             assert_eq!(
-                invoke(&invocation, op, json!({"op":"list","__mirrinRuntimeKey":key})).0,
+                invoke(
+                    &invocation,
+                    op,
+                    json!({"op":"list","__mirrinRuntimeKey":key})
+                )
+                .0,
                 1
             );
             // Cleanup is still authenticated and available after cancellation.
@@ -84,7 +93,12 @@ impl AgentTool for Probe {
             registration.invalidate();
             assert!(invocation.resolve_content_parts(vec![]).is_err());
             assert_eq!(
-                invoke(&invocation, op, json!({"op":"list","__mirrinRuntimeKey":key})).0,
+                invoke(
+                    &invocation,
+                    op,
+                    json!({"op":"list","__mirrinRuntimeKey":key})
+                )
+                .0,
                 1
             );
         })

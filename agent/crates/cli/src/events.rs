@@ -21,7 +21,9 @@ pub async fn run(args: &[String]) -> i32 {
                 0
             }
             None => {
-                eprintln!("error: could not resolve the event log path (set MIRRIN_EVENT_LOG_PATH)");
+                eprintln!(
+                    "error: could not resolve the event log path (set MIRRIN_EVENT_LOG_PATH)"
+                );
                 EXIT_RUNTIME
             }
         },

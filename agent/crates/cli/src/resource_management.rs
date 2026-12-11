@@ -617,7 +617,9 @@ pub(crate) fn legacy_unowned(root: &Path, kind: &str, name: &str) -> Result<()> 
         .iter()
         .any(|r| r.kind == kind && r.name.eq_ignore_ascii_case(name))
     {
-        return Err("resource is managed by mirrin resource; use its update/remove commands".into());
+        return Err(
+            "resource is managed by mirrin resource; use its update/remove commands".into(),
+        );
     }
     if kind == Kind::Package {
         legacy_package_identity(name)?;

@@ -149,7 +149,10 @@ async fn rejected_reopen_never_registers_native_code_and_public_apis_cannot_eras
     );
     let mut reopened = Host::start(root, "none.json", "bound").await;
     let history = reopened
-        .request("get_session_branch", json!({"customTypes":["mirrin.value"]}))
+        .request(
+            "get_session_branch",
+            json!({"customTypes":["mirrin.value"]}),
+        )
         .await;
     assert_eq!(history["success"], true, "{history}");
     assert!(history.to_string().contains("user.preference"));

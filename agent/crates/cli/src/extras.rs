@@ -22,7 +22,10 @@ pub fn setup_done() -> bool {
 /// Mark first-time setup complete (write the sentinel). Best-effort.
 pub fn mark_setup_done() -> std::io::Result<()> {
     let path = setup_done_path().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "no home dir for .mirrin/agent")
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no home dir for .mirrin/agent",
+        )
     })?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

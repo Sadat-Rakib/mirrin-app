@@ -536,8 +536,8 @@ async fn read_manifest_response(
         ));
     }
     let bytes = body_limited(response, MAX_MANIFEST).await?;
-    let manifest =
-        serde_json::from_slice(&bytes).map_err(|e| format!("invalid mirrin-extension.json: {e}"))?;
+    let manifest = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid mirrin-extension.json: {e}"))?;
     Ok((manifest, bytes))
 }
 

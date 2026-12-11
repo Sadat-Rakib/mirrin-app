@@ -1449,7 +1449,8 @@ mod tests {
             }
             // A registration opting in must not silently accept a legacy payload.
             let mut adapter = echo_adapter();
-            adapter.schema.parameters = ai::types::Schema::new(json!({"x-mirrin-result-envelope":1}));
+            adapter.schema.parameters =
+                ai::types::Schema::new(json!({"x-mirrin-result-envelope":1}));
             adapter.handle.poll_fn = envelope_poll;
             if wake {
                 adapter.handle.set_waker_fn = Some(no_wake);

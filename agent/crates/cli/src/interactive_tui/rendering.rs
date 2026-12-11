@@ -678,7 +678,8 @@ pub(super) fn context_panel_lines(
 
     if templates.is_empty() {
         lines.push(
-            "  Prompt templates: (none — create .mirrin/prompts/ or ~/.mirrin/agent/prompts/)".into(),
+            "  Prompt templates: (none — create .mirrin/prompts/ or ~/.mirrin/agent/prompts/)"
+                .into(),
         );
     } else {
         lines.push(format!("  Prompt templates ({}):", templates.len()));

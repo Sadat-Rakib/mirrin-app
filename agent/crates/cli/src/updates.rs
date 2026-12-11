@@ -252,7 +252,8 @@ async fn check_startup_with_client(
             None => RegistryLookup::TransientFailure,
         })
     };
-    let (mirrin_result, native_results) = tokio::join!(mirrin_check, collect_bounded(native_checks));
+    let (mirrin_result, native_results) =
+        tokio::join!(mirrin_check, collect_bounded(native_checks));
 
     let checked_at = now_ms();
     let mut mirrin_update = None;
@@ -1136,7 +1137,8 @@ pub(crate) fn validate_downloaded_mirrin(
     staging: &Path,
     expected: &str,
 ) -> Result<(), String> {
-    let found = validate_mirrin_executable_version(path, staging, crate::VERSION, "downloaded mirrin")?;
+    let found =
+        validate_mirrin_executable_version(path, staging, crate::VERSION, "downloaded mirrin")?;
     if found.to_string() != expected {
         return Err(format!(
             "downloaded mirrin version {found} does not match manifest {expected}"
@@ -1434,8 +1436,9 @@ fn activate_direct_update(plan: &DirectUpdatePlan) -> Result<semver::Version, St
             );
         }
 
-        std::fs::hard_link(&plan.target_exe, &plan.backup_file)
-            .map_err(|error| format!("could not preserve the current mirrin executable: {error}"))?;
+        std::fs::hard_link(&plan.target_exe, &plan.backup_file).map_err(|error| {
+            format!("could not preserve the current mirrin executable: {error}")
+        })?;
         let installed_version = validate_mirrin_executable_version(
             &plan.backup_file,
             plan.target_exe
@@ -1467,7 +1470,9 @@ fn activate_direct_update(plan: &DirectUpdatePlan) -> Result<semver::Version, St
 
     let validation = (|| {
         if !files_are_identical(&plan.staged_exe, &plan.target_exe)? {
-            return Err("updated mirrin executable does not match the staged executable".to_string());
+            return Err(
+                "updated mirrin executable does not match the staged executable".to_string(),
+            );
         }
         let updated_version = validate_mirrin_executable_version(
             &plan.target_exe,
@@ -1981,7 +1986,8 @@ fn build_windows_update_plan(
     let token = uuid::Uuid::new_v4().simple().to_string();
     let replacement_temp = target_dir.join(format!(".mirrin-update-{token}.new.exe"));
     let backup_file = target_dir.join(format!(".mirrin-update-{token}.old.exe"));
-    let rollback_displaced_file = target_dir.join(format!(".mirrin-update-{token}.rollback-new.exe"));
+    let rollback_displaced_file =
+        target_dir.join(format!(".mirrin-update-{token}.rollback-new.exe"));
     if replacement_temp.exists() || backup_file.exists() || rollback_displaced_file.exists() {
         return Err("self-update replacement path collision".to_string());
     }
@@ -3395,7 +3401,9 @@ mod tests {
         let temp = real_tempdir();
         let staging = temp.path().join("staging 'semi;& with spaces");
         let staged = staging.join("bin/mirrin.exe");
-        let target = temp.path().join("target 'semi;& with spaces/mirrin-copy.exe");
+        let target = temp
+            .path()
+            .join("target 'semi;& with spaces/mirrin-copy.exe");
         fake_windows_executable(&staged, b"new-version");
         fake_windows_executable(&target, b"old-version");
         let expected = std::fs::read(&staged).unwrap();

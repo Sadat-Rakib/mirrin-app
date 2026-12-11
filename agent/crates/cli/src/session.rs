@@ -4801,7 +4801,10 @@ mod tests {
         let summary = summarize_session_file(&path);
         assert!(!summary.empty);
         assert_eq!(summary.name.as_deref(), Some("fix resume picker"));
-        assert_eq!(summary.preview.as_deref(), Some("read the mirrin -r picker"));
+        assert_eq!(
+            summary.preview.as_deref(),
+            Some("read the mirrin -r picker")
+        );
         std::fs::remove_file(&path).ok();
     }
 

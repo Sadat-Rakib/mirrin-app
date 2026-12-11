@@ -52,8 +52,8 @@ pub fn run_hook(args: &[String]) -> Result<()> {
     let Some(agent) = args.first().filter(|a| *a == "claude" || *a == "codex") else {
         return Ok(());
     };
-    let Some(socket) =
-        std::env::var_os("MIRRIN_STATUS_SOCKET").or_else(|| std::env::var_os("MARKUP_STATUS_SOCKET"))
+    let Some(socket) = std::env::var_os("MIRRIN_STATUS_SOCKET")
+        .or_else(|| std::env::var_os("MARKUP_STATUS_SOCKET"))
     else {
         return Ok(());
     };
@@ -738,7 +738,8 @@ mod tests {
     use super::*;
     #[test]
     fn opencode_registration_preserves_comments_and_unrelated_plugins() {
-        let dir = std::env::temp_dir().join(format!("mirrin-opencode-config-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("mirrin-opencode-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cli.json");
         let initial =

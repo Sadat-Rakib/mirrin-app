@@ -718,7 +718,11 @@ mod tests {
             detect_credential("gateway", None).unwrap(),
             CredentialSource::StoredApiKey
         );
-        for key in [Some("$MIRRIN_TEST_AUTH_MISSING_VARIABLE"), Some("   "), None] {
+        for key in [
+            Some("$MIRRIN_TEST_AUTH_MISSING_VARIABLE"),
+            Some("   "),
+            None,
+        ] {
             upsert_credential(
                 "gateway",
                 Credential::ApiKey {
