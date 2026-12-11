@@ -1,0 +1,41 @@
+# Publishes the `mirrin-code` npm launcher from cli/.
+#
+# Needs an `NPM_TOKEN` Actions secret (an npm automation or granular token
+# that can publish `mirrin-code`). Run it from the Actions tab, or push a
+# tag such as `cli-v0.1.1` that matches the version in cli/package.json.
+# Publish after a Mirrin release exists: the launcher downloads the app
+# from this repository's latest release.
+
+name: Publish npm launcher
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "cli-v*"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - name: Check tag matches package version
+        if: startsWith(github.ref, 'refs/tags/cli-v')
+        run: test "${GITHUB_REF_NAME#cli-v}" = "$(node -p "require('./package.json').version")"
+      - run: npm ci
+      - run: npm test
+      - run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

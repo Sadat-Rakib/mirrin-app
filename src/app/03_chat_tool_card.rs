@@ -1,0 +1,1535 @@
+fn chat_tool_card(
+    pane_id: usize,
+    index: usize,
+    tool: &ChatTool,
+    tokens: ThemeTokens,
+    host: &UiHost,
+    on_show_more: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    if chat_batch::is_batch(&tool.name) && chat_batch::known_count(tool).is_some() {
+        let mut calls = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(chat_tool_header(pane_id, index, tool, tokens, host));
+        if tool.expanded {
+            let details = chat_batch::details(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .pl(px(22.0)),
+                pane_id,
+                index,
+                tool,
+                tokens,
+                host,
+            );
+            calls = calls.child(details);
+        }
+        if let Some(marker) = tool_paint_marker(tool.id.as_deref(), false) {
+            calls = calls.relative().child(marker);
+        }
+        return calls;
+    }
+    let calls = tool.codemode_report.as_ref().map_or(&[][..], |report| report.calls.as_slice());
+    let mut card = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(chat_tool_header(pane_id, index, tool, tokens, host));
+    if calls.len() > 1 && (tool.expanded || tool.state == ToolState::Running) {
+        card = card.child(codemode_call_rows(pane_id, index, calls, tool, tokens, host));
+    }
+
+    if let Some(marker) = tool_paint_marker(tool.id.as_deref(), false) {
+        card = card.relative().child(marker);
+    }
+    if tool.expanded {
+        if let [call] = calls {
+            card = card.children(codemode_call_detail(pane_id, index, 0, call, tokens));
+        }
+        if !calls.is_empty() && !tool.output.is_empty() {
+            let row = tool_activity_row(tokens).pl(px(24.0)).child("Combined output");
+            card = card.child(codemode_detail_button(row, pane_id, index, None, tool.expanded_output, tokens, host));
+        }
+        if calls.is_empty() || tool.expanded_output {
+            card = card.child(chat_tool_content(pane_id, index, tool, tokens, on_show_more));
+        }
+    }
+    card
+}
+
+fn chat_thinking_row(
+    pane_id: usize,
+    index: usize,
+    message: &ChatMessage,
+    running: bool,
+    host: &UiHost,
+    render: ChatRenderContext<'_>,
+) -> Div {
+    let ChatRenderContext {
+        tokens,
+        window,
+        cx,
+        measurement_ready,
+        markdown,
+    } = render;
+    let expanded = message.expanded;
+    let running = running && message.streaming;
+    let heading_end = message
+        .text
+        .char_indices()
+        .nth(81)
+        .map_or(message.text.len(), |(index, _)| index);
+    let heading = clip_tool_text(first_line(&message.text[..heading_end]), 80).0;
+    let label = if running { "Thinking" } else { "Thought" };
+
+    let title = div()
+        .flex_shrink_0()
+        .text_size(px(13.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(tokens.text_primary)
+        .child(label);
+    // The label already reads "Thinking" while streaming and "Thought" after.
+    // A repeating pulse here would repaint the window for the whole reasoning
+    // phase (AGENTS.md: no continuously repainting animations).
+    let title = title.into_any_element();
+
+    let mut header = div()
+        .id(SharedString::from(format!(
+            "thinking-row-{pane_id}-{index}"
+        )))
+        .w_full()
+        .min_w_0()
+        .h(px(28.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .cursor(CursorStyle::PointingHand)
+        .tab_index(0)
+        .role(gpui::Role::Button)
+        .aria_expanded(expanded)
+        .on_mouse_down(MouseButton::Left, host.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_chat_message_expanded(pane_id, index, cx);
+        }))
+        .on_key_down(host.listener(move |this, event: &KeyDownEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                this.toggle_chat_message_expanded(pane_id, index, cx);
+            }
+        }))
+        .child(title);
+
+    if !expanded && !heading.is_empty() {
+        header = header.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.0))
+                .text_color(tokens.text_muted)
+                .child(heading),
+        );
+    }
+
+    header = header.child(tool_activity_chevron(expanded, tokens));
+
+    let mut row = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .debug_selector(move || format!("thinking-row-{index}"))
+        .child(header);
+
+    if expanded {
+        let body_id = SharedString::from(format!("thinking-body-{pane_id}-{index}"));
+        let stream = message.stream.as_ref();
+        let markdown_source = stream.map_or_else(|| message.markdown().into(), ChatMarkdown::from);
+        let body = div().w_full().min_w_0().flex().flex_col().gap(px(6.0))
+            .child(chat_markdown(
+                body_id,
+                markdown_source,
+                px(13.0),
+                rems(0.4),
+                tokens.text_muted,
+                ChatRenderContext { tokens, window, cx, measurement_ready, markdown },
+            ))
+            .when(stream.is_some_and(|view| view.plain_tail), |body| {
+                body.child(chat_stream_preview_notice(tokens))
+            });
+        row = row.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .ml(px(12.0))
+                .pl(px(12.0))
+                .border_l_1()
+                .border_color(tokens.border_subtle)
+                .py(px(6.0))
+                .debug_selector(move || format!("thinking-body-{index}"))
+                .child(body),
+        );
+    }
+    row
+}
+
+fn running_chat_tool_index(messages: &[Arc<ChatMessage>], id: Option<&str>, name: &str) -> Option<usize> {
+    // An absent ID cannot distinguish concurrent calls with the same name.
+    // Associate those events with the oldest matching running call.
+    messages
+        .iter()
+        .rev()
+        .take_while(|message| message.role != ChatRole::User)
+        .enumerate()
+        .filter_map(|(offset, message)| {
+            message
+                .tool
+                .as_ref()
+                .filter(|tool| tool.state == ToolState::Running)
+                .filter(|tool| match id {
+                    Some(id) => tool.id.as_deref() == Some(id),
+                    None => tool.id.is_none() && tool.name == name,
+                })
+                .map(|_| offset)
+        })
+        .last()
+        .map(|offset| messages.len() - 1 - offset)
+}
+
+fn created_chat_pull_request(messages: &[Arc<ChatMessage>], event: &agent_bridge::AgentEvent) -> Option<git_hosting::PullRequestKey> {
+    let agent_bridge::AgentEvent::ToolEnd { id, name, output, failed: false } = event else { return None; };
+    let tail = &output[output.ceil_char_boundary(output.len().saturating_sub(8 * 1024))..];
+    if !tail.contains("https://github.com/") { return None; }
+    let index = running_chat_tool_index(messages, id.as_deref(), name)?;
+    let command = messages[index].tool.as_ref()?.display.shell_command.as_deref()?;
+    git_hosting::created_pull_request(command, tail)
+}
+
+fn is_shell_status_output(output: &str) -> bool {
+    if output.len() > 512 || !output.trim_start().starts_with('{') {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(output) else {
+        return false;
+    };
+    value.as_object().is_some_and(|object| object.len() == 1)
+        && value["metadata"].as_object().is_some_and(|metadata| {
+            metadata.len() == 3
+                && matches!(
+                    metadata.get("status").and_then(serde_json::Value::as_str),
+                    Some("pending" | "in_progress" | "completed" | "failed")
+                )
+                && metadata.get("truncated").is_some_and(serde_json::Value::is_boolean)
+                && metadata.get("exit").is_some_and(|exit| exit.is_null() || exit.is_i64())
+        })
+}
+
+fn update_chat_tool(
+    messages: &mut Vec<Arc<ChatMessage>>,
+    id: Option<String>,
+    name: String,
+    output: String,
+    state: ToolState,
+    live: bool,
+) {
+    let existing = running_chat_tool_index(messages, id.as_deref(), &name);
+    let shell = existing
+        .and_then(|index| messages[index].tool.as_ref())
+        .map_or_else(|| is_shell_tool(&name), |tool| tool.display.view.title == "Shell");
+    // ACP can send a status-only snapshot after streaming real shell output.
+    let output = if shell && is_shell_status_output(&output) { String::new() } else { output };
+    let workers = if state == ToolState::Completed {
+        subagent_chat::legacy(&name, &output)
+    } else {
+        Vec::new()
+    };
+    let batch_result = (state != ToolState::Failed && chat_batch::is_batch(&name))
+        .then(|| chat_batch::BatchResult::parse(&output).map(Arc::new))
+        .flatten();
+    let failure_preview = (state == ToolState::Failed && chat_batch::is_batch(&name))
+        .then(|| chat_batch::failure_preview(&output))
+        .flatten();
+    let (full, preview, truncated) = if let Some(preview) = failure_preview {
+        (
+            SharedString::from(output),
+            SharedString::from(preview),
+            true,
+        )
+    } else {
+        tool_output_fields(output)
+    };
+    if let Some(index) = existing {
+        let message = Arc::make_mut(&mut messages[index]);
+        let tool = message.tool.as_mut().expect("matched a tool message");
+        subagent_chat::update_workers(&mut tool.workers, workers);
+        if state != ToolState::Running {
+            tool.feedback_at = live.then(std::time::Instant::now);
+            if tool.name == embedded::subagent_tool::NAME {
+                tool.workers.iter_mut().for_each(subagent_chat::Worker::mark_interrupted);
+            }
+        } else if tool.output.is_empty() && !full.is_empty() {
+            tool.feedback_at = live.then(std::time::Instant::now);
+        }
+        if state == ToolState::Completed {
+            match tool.display.view.title.as_str() {
+                "Webfetch" => tool.web_sources = web_sources(&name, &tool.display.view.subtitle),
+                "Web Search" => tool.web_sources = web_sources(&name, &full),
+                _ => {}
+            }
+        }
+        // Some backends send a terminal status without repeating the latest output.
+        if !full.is_empty() {
+            tool.output = full;
+            tool.preview = preview;
+            tool.preview_truncated = truncated;
+            tool.batch_result = batch_result;
+        }
+        tool.state = state;
+        if chat_batch::is_batch(&tool.name) && state != ToolState::Running {
+            tool.expanded = false;
+        }
+    } else {
+        let display = ToolDisplay::new(&name, "");
+        messages.push(Arc::new(ChatMessage {
+            role: ChatRole::Tool,
+            text: String::new(),
+            plan_id: None,
+            tool: Some(ChatTool {
+                workers,
+                web_sources: if state == ToolState::Completed {
+                    web_sources(&name, &full)
+                } else {
+                    Vec::new()
+                },
+                id,
+                name,
+                output: full,
+                preview,
+                preview_truncated: truncated,
+                batch_result,
+                codemode_report: None,
+                state,
+                feedback_at: live.then(std::time::Instant::now),
+                expanded: false,
+                expanded_calls: [false; MAX_CHAT_TOOL_DETAILS],
+                expanded_output: false,
+                display,
+                show_full: false,
+            }),
+            expanded: false,
+            streaming: false,
+            stream: None,
+            markdown: std::sync::OnceLock::new(),
+            canvas_reply: std::sync::OnceLock::new(),
+            literal: std::sync::OnceLock::new(),
+            turn: None,
+            source_timestamp: None,
+            worked_ms: None,
+            worked_end: 0,
+            worked_answer: None,
+        }));
+    }
+}
+
+static PROVIDER_ICONS: std::sync::LazyLock<HashMap<String, SharedString>> =
+    std::sync::LazyLock::new(collect_provider_icons);
+static CUSTOM_PROVIDER_IDS: std::sync::LazyLock<parking_lot::RwLock<HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn collect_provider_icons() -> HashMap<String, SharedString> {
+        assets::AppAssets::iter()
+            .filter_map(|path| {
+                let stem = path.strip_prefix("icons/provider/")?.strip_suffix(".svg")?;
+                Some((stem.to_owned(), SharedString::from(path.into_owned())))
+            })
+            .collect()
+}
+
+fn load_provider_icons() {
+    std::sync::LazyLock::force(&PROVIDER_ICONS);
+}
+
+fn provider_icon_stem(id: &str) -> &str {
+    match id {
+        "opencode" | "opencode-zen" => "opencode",
+        "google-antigravity" | "google-gemini-cli" => "google",
+        "xai-oauth" => "xai",
+        "lm-studio" => "lmstudio",
+        "ollama" => "ollama-cloud",
+        "fireworks" => "fireworks-ai",
+        "novita" => "novita-ai",
+        "together" => "togetherai",
+        "cloudflare" => "cloudflare-workers-ai",
+        "azure-openai" => "azure",
+        "bedrock" | "aws-bedrock" => "amazon-bedrock",
+        "copilot" => "github-copilot",
+        "kimi" | "kimi-code" => "kimi-for-coding",
+        "zhipu" => "zhipuai",
+        "moonshot" => "moonshotai",
+        "openai-codex" | "openai-codex-device" => "openai",
+        "gitlab-duo" | "gitlab-duo-agent" => "gitlab",
+        other => other,
+    }
+}
+
+/// Providers added through the OpenAI-compatible API form (or hand-added to
+/// `models.json`) get the OpenAI-compatible logo; the rest get monochrome stems.
+fn provider_icon_path(id: &str) -> SharedString {
+    provider_icon_path_for(id, is_custom_provider(id))
+}
+
+fn provider_icon_path_for(id: &str, custom: bool) -> SharedString {
+    if let Some(agent) = crate::acp_agents::by_id(id) {
+        return agent.icon.into();
+    }
+    if custom {
+        return SharedString::from("logos/openai-compatible.svg");
+    }
+    std::sync::LazyLock::get(&PROVIDER_ICONS)
+        .and_then(|icons| icons.get(provider_icon_stem(id)))
+        .cloned()
+        .unwrap_or_else(|| "icons/provider/synthetic.svg".into())
+}
+
+fn picker_provider_icon(id: &str, custom: bool) -> SharedString {
+    if id == "anthropic" && !custom {
+        return "icons/provider/claude-agent.svg".into();
+    }
+    provider_icon_path_for(id, custom)
+}
+
+fn picker_effort_label(level: &str) -> &str {
+    match level {
+        "off" | "none" => "None",
+        "low" => "Low",
+        "xhigh" => "Extra High",
+        "max" => "Max",
+        level => reasoning_effort_label(level),
+    }
+}
+
+fn is_custom_provider(id: &str) -> bool {
+    CUSTOM_PROVIDER_IDS.read().contains(id)
+}
+
+/// Human-readable provider title and optional descriptive subtitle.
+fn provider_metadata(id: &str) -> (&'static str, &'static str) {
+    match id {
+        "opencode-go" => ("OpenCode Go", "Low cost subscription for everyone"),
+        "opencode-zen" | "opencode" => ("OpenCode Console", "Reliable optimized models"),
+        "openai" => ("OpenAI", ""),
+        "anthropic" => ("Anthropic", ""),
+        "google" => ("Google", ""),
+        "github-copilot" | "copilot" => ("GitHub Copilot", ""),
+        "google-antigravity" => ("Google Antigravity", ""),
+        "google-gemini-cli" => ("Gemini CLI", ""),
+        "commandcode" => ("Command Code", ""),
+        "cursor" => ("Cursor", ""),
+        "devin" | "devin-cli" | "devin-windsurf" => ("Devin", ""),
+        "openrouter" => ("OpenRouter", ""),
+        "deepseek" => ("DeepSeek", ""),
+        "ollama" | "ollama-cloud" => ("Ollama", ""),
+        "groq" => ("Groq", ""),
+        "mistral" | "mistral-api" => ("Mistral", ""),
+        "together" | "togetherai" => ("Together AI", ""),
+        "xai" => ("xAI", ""),
+        "xai-oauth" => ("xAI Grok", ""),
+        "lmstudio" | "lm-studio" => ("LM Studio", ""),
+        "bedrock" | "amazon-bedrock" | "aws-bedrock" => ("Amazon Bedrock", ""),
+        "azure" | "azure-openai" => ("Azure OpenAI", ""),
+        "cloudflare" | "cloudflare-workers-ai" => ("Cloudflare", ""),
+        "cohere" => ("Cohere", ""),
+        "cerebras" => ("Cerebras", ""),
+        "fireworks" | "fireworks-ai" => ("Fireworks AI", ""),
+        "perplexity" => ("Perplexity", ""),
+        "minimax" | "minimax-api" | "minimax-code" | "minimax-code-cn" => ("MiniMax", ""),
+        "moonshot" | "moonshotai" => ("Moonshot AI", ""),
+        "alibaba" | "alibaba-coding-plan" => ("Alibaba", ""),
+        "huggingface" => ("Hugging Face", ""),
+        "zai" | "zai-coding-plan" => ("Z.AI", ""),
+        "kimi" | "kimi-code" => ("Kimi Code", ""),
+        _ => ("", ""),
+    }
+}
+
+fn provider_display_name(id: &str) -> String {
+    if let Some(agent) = crate::acp_agents::by_id(id) {
+        let suffix = if id == crate::acp_agents::PI_ID { "CLI" } else { "ACP" };
+        return format!("{} · {suffix}", agent.name);
+    }
+    let (name, _) = provider_metadata(id);
+    if !name.is_empty() {
+        name.to_string()
+    } else {
+        id.to_string()
+    }
+}
+
+fn provider_featured_rank(id: &str) -> usize {
+    match id {
+        "openai" => 0,
+        "anthropic" => 1,
+        "google" => 2,
+        "github-copilot" | "copilot" => 3,
+        "google-antigravity" => 4,
+        _ => usize::MAX,
+    }
+}
+
+/// Fallback sidebar title when the first prompt's title request fails.
+fn agent_title_from_prompt(prompt: &str) -> Option<String> {
+    let line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('/'))?;
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(match collapsed.char_indices().nth(64) {
+        Some((index, _)) => format!("{}…", &collapsed[..index]),
+        None => collapsed,
+    })
+}
+
+/// The `provider/model` selector both agent backends are launched with.
+///
+/// Model ids may themselves contain slashes (`commandcode` +
+/// `deepseek/deepseek-v4-flash`), so the provider is always prefixed instead of
+/// letting the backend guess a provider from the id. Every launch path must use
+/// this, otherwise a pane runs a different model than the chip shows.
+fn agent_model_selector(model: &agent_auth::AgentModel) -> String {
+    format!("{}/{}", model.provider, model.id)
+}
+
+/// End the live tail at an agent event boundary without replacing settled blocks.
+fn finish_chat_streaming(messages: &mut [Arc<ChatMessage>]) {
+    // Only the newest message can be streaming: every other role calls this
+    // before pushing, so scanning the whole transcript here is wasted work.
+    if let Some(message) = messages.last_mut()
+        && message.streaming
+    {
+        let message = Arc::make_mut(message);
+        message.streaming = false;
+        if let Some(mut view) = message.stream.take()
+            && message.canvas_reply().is_none()
+        {
+            if !view.plain_tail
+                && let Some(fence) = &mut view.fence
+            {
+                let tail = &message.text[view.settled.len()..];
+                if tail.len() <= STREAM_CODE_BATCH_BYTES && fence.advance(tail, &view.settled, true) {
+                    view.fence = None;
+                }
+            }
+            let text = SharedString::from(message.text.clone());
+            if view.plain_tail || view.fence.is_some() {
+                view.settled.finish(text);
+            } else {
+                view.settled.finish_stream(text);
+            }
+            let _ = message.markdown.set(view.settled);
+        }
+        if message.role == ChatRole::Thinking {
+            message.expanded = false;
+        }
+    }
+}
+
+/// Publish only a bounded mutable suffix; complete code lines move into the
+/// same virtual flow as settled prose, without going back through Markdown.
+fn refresh_stream_view(message: &mut ChatMessage, scan: bool) {
+    if message.stream.is_none() {
+        let _ = message.markdown.take();
+        let _ = message.canvas_reply.take();
+    }
+    let artifacts = message.role == ChatRole::Assistant;
+    let view = message.stream.get_or_insert_with(|| StreamView {
+        settled: MarkdownBlocks::default(),
+        tail: SharedString::default(),
+        plain_tail: false,
+        artifact_pending: false,
+        canvas: CanvasStream::default(),
+        fence: None,
+        code_tail: None,
+        shown: 0,
+    });
+    if view.canvas.first.is_some() {
+        view.shown = message.text.len();
+        return;
+    }
+    if artifacts {
+        view.canvas.observe(&message.text);
+    }
+    let text = &message.text[..view.canvas.first.unwrap_or(message.text.len())];
+    let scan = scan || view.canvas.first.is_some();
+    let mut at = view.settled.len();
+    if scan && !view.plain_tail && text.len() - at <= STREAM_CODE_BATCH_BYTES {
+        loop {
+            if let Some(fence) = view.fence.as_mut() {
+                let closed = fence.advance(&text[at..], &view.settled, false);
+                at = view.settled.len();
+                if !closed {
+                    break;
+                }
+                view.fence = None;
+            } else {
+                let remaining = &text[at..];
+                view.artifact_pending = false;
+                if artifacts && let Some((marker, length, body)) = stream_artifact::fence_opener(remaining) {
+                    if let Some(end) = stream_artifact::fence_end(remaining, marker, length, body) {
+                        view.settled.push(remaining[..end].into());
+                        at += end;
+                        continue;
+                    }
+                    view.artifact_pending = true;
+                    break;
+                }
+                let probe = &remaining[..remaining.floor_char_boundary(STREAM_LIVE_BYTES)];
+                let (prefix, opener) = scan_streaming_markdown(probe, true);
+                if let Some((opener_len, fence)) = opener {
+                    if prefix > 0 {
+                        view.settled.push(remaining[..prefix].into());
+                    }
+                    view.settled
+                        .push_fence_delimiter(remaining[prefix..prefix + opener_len].into());
+                    at += prefix + opener_len;
+                    view.fence = Some(fence);
+                } else {
+                    if prefix > 0 {
+                        let next_is_artifact = artifacts && stream_artifact::fence_opener(&remaining[prefix..]).is_some();
+                        if next_is_artifact || remaining.len() <= STREAM_LIVE_BYTES {
+                            view.settled.push(remaining[..prefix].into());
+                            at += prefix;
+                            if next_is_artifact {
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    if text.len() - at > STREAM_CODE_BATCH_BYTES {
+        view.artifact_pending = false;
+    }
+    if !view.artifact_pending && text.len() - at > STREAM_LIVE_BYTES {
+        view.plain_tail = true;
+        if let Some(fence) = view.fence.take() {
+            fence.code.truncate();
+        }
+        at = text.ceil_char_boundary(text.len() - STREAM_LIVE_BYTES);
+    }
+    let tail = if view.artifact_pending {
+        SharedString::default()
+    } else {
+        SharedString::from(&text[at..])
+    };
+    view.code_tail = view.fence.as_ref().map(|fence| fence.preview(&tail));
+    view.tail = tail;
+    view.shown = message.text.len();
+}
+
+fn pending_chat_stream(message: &ChatMessage) -> bool {
+    message.streaming
+        && message.stream.as_ref().is_some_and(|view| view.shown < message.text.len())
+}
+
+fn publish_chat_stream(message: &mut Arc<ChatMessage>) -> bool {
+    if !pending_chat_stream(message) {
+        return false;
+    }
+    let shown = message.stream.as_ref().unwrap().shown;
+    let pending = &message.text.as_bytes()[shown..];
+    let scan = pending.len() <= STREAM_CODE_BATCH_BYTES && pending.contains(&b'\n');
+    refresh_stream_view(Arc::make_mut(message), scan);
+    true
+}
+
+fn append_chat_stream_delta(
+    messages: &mut [Arc<ChatMessage>],
+    role: ChatRole,
+    text: &str,
+    defer: bool,
+) -> bool {
+    let Some(last) = messages.last_mut().filter(|message| {
+        message.role == role && (!defer || (message.streaming && message.stream.is_some()))
+    }) else {
+        return false;
+    };
+    if text.is_empty() && defer {
+        return true;
+    }
+    let last = Arc::make_mut(last);
+    last.text.push_str(text);
+    last.streaming = true;
+    if !defer {
+        refresh_stream_view(last, text.contains('\n'));
+    }
+    true
+}
+
+fn chat_timestamp_ms() -> Option<u64> {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+}
+
+fn finish_worked_turn(messages: &mut [Arc<ChatMessage>], completed_at: Option<u64>) -> Option<usize> {
+    let user = messages.iter().rposition(|message| message.role == ChatRole::User)?;
+    let first = user + 1;
+    if first == messages.len() || messages[first].worked_end != 0
+        || messages[first..].iter().any(|message| message.role == ChatRole::Plan)
+    {
+        return None;
+    }
+    let elapsed = completed_at.zip(messages[user].source_timestamp).and_then(|(end, start)| end.checked_sub(start));
+    let answer = messages[first..].iter().rposition(|message| matches!(message.role, ChatRole::Assistant | ChatRole::Error) && !message.text.is_empty()).map(|index| first + index);
+    let end = messages.len();
+    let message = Arc::make_mut(&mut messages[first]);
+    message.worked_ms = elapsed;
+    message.worked_end = end;
+    message.worked_answer = answer;
+    Some(first)
+}
+
+fn finish_chat_tools(messages: &mut [Arc<ChatMessage>]) {
+    for message in messages
+        .iter_mut()
+        .rev()
+        .take_while(|message| message.role != ChatRole::User)
+    {
+        if message
+            .tool
+            .as_ref()
+            .is_some_and(|tool| tool.state == ToolState::Running)
+            && let Some(tool) = Arc::make_mut(message).tool.as_mut()
+        {
+            tool.state = ToolState::Unknown;
+            if tool.name == embedded::subagent_tool::NAME {
+                tool.workers.iter_mut().for_each(subagent_chat::Worker::mark_interrupted);
+            }
+            if chat_batch::is_batch(&tool.name) {
+                tool.expanded = false;
+            }
+        }
+    }
+}
+
+const TASK_LIST_COMPLETION_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn is_task_list_event(event: &agent_bridge::AgentEvent) -> bool {
+    use agent_bridge::AgentEvent;
+    matches!(
+        event,
+        AgentEvent::ToolStart { name, .. }
+            | AgentEvent::ToolUpdate { name, .. }
+            | AgentEvent::ToolEnd { name, .. }
+            if name == embedded::task_list::NAME
+    )
+}
+
+fn task_list_update(event: &agent_bridge::AgentEvent) -> Option<embedded::task_list::TaskList> {
+    match event {
+        agent_bridge::AgentEvent::ToolEnd {
+            name,
+            output,
+            failed: false,
+            ..
+        } if name == embedded::task_list::NAME => serde_json::from_str(output).ok(),
+        _ => None,
+    }
+}
+
+fn active_task_index(list: &embedded::task_list::TaskList) -> Option<usize> {
+    list.tasks
+        .iter()
+        .position(|task| task.status == embedded::task_list::TaskStatus::InProgress)
+}
+
+fn task_list_completed(list: &embedded::task_list::TaskList) -> bool {
+    !list.tasks.is_empty()
+        && list
+            .tasks
+            .iter()
+            .all(|task| task.status == embedded::task_list::TaskStatus::Completed)
+}
+
+fn push_chat_event(messages: &mut Vec<Arc<ChatMessage>>, event: agent_bridge::AgentEvent) {
+    let at_ms = chat_timestamp_ms();
+    push_chat_event_at(messages, event, at_ms);
+}
+
+fn push_chat_event_at(messages: &mut Vec<Arc<ChatMessage>>, event: agent_bridge::AgentEvent, at_ms: Option<u64>) {
+    apply_chat_event(messages, event, at_ms, false);
+}
+
+fn apply_chat_event(
+    messages: &mut Vec<Arc<ChatMessage>>,
+    event: agent_bridge::AgentEvent,
+    at_ms: Option<u64>,
+    live: bool,
+) {
+    let previous = messages.len();
+    push_chat_event_inner(messages, event, live);
+    for message in &mut messages[previous..] {
+        Arc::make_mut(message).source_timestamp = at_ms;
+    }
+}
+
+fn push_chat_event_inner(messages: &mut Vec<Arc<ChatMessage>>, event: agent_bridge::AgentEvent, live: bool) {
+    if is_task_list_event(&event) {
+        return;
+    }
+    let acp_kind = match &event {
+        agent_bridge::AgentEvent::AcpToolStart { kind, .. } => Some(*kind),
+        _ => None,
+    };
+    let (role, text) = match event {
+        agent_bridge::AgentEvent::Plan(plan) => {
+            finish_chat_streaming(messages);
+            let mut message = ChatMessage::new(ChatRole::Plan, plan.markdown);
+            message.plan_id = Some(plan.id);
+            messages.push(Arc::new(message));
+            return;
+        }
+        agent_bridge::AgentEvent::ToolStart { id, name, input }
+        | agent_bridge::AgentEvent::AcpToolStart { id, name, input, .. } => {
+            if let Some(id) = id.as_deref() {
+                crate::stream_timing::tool_applied(id);
+            }
+            // Finalize the streaming block before the tool card becomes the
+            // newest message; finalization only looks at the tail.
+            finish_chat_streaming(messages);
+            let mut display = ToolDisplay::new(&name, &input);
+            display.acp_kind = acp_kind;
+            if let Some(id) = id.as_deref()
+                && let Some(tool) = messages.iter_mut().rev().find_map(|message| {
+                    let tool = message.tool.as_ref()?;
+                    if tool.id.as_deref() != Some(id) || tool.workers.is_empty() {
+                        return None;
+                    }
+                    Arc::make_mut(message).tool.as_mut()
+                })
+            {
+                tool.display = display;
+                tool.name = name;
+                return;
+            }
+            let expanded = chat_batch::is_batch(&name);
+            messages.push(Arc::new(ChatMessage {
+                role: ChatRole::Tool,
+                text: String::new(),
+                plan_id: None,
+                tool: Some(ChatTool {
+                    workers: Vec::new(),
+                    web_sources: Vec::new(),
+                    id,
+                    name,
+                    output: SharedString::from(""),
+                    preview: SharedString::from(""),
+                    preview_truncated: false,
+                    batch_result: None,
+                    codemode_report: None,
+                    state: ToolState::Running,
+                    feedback_at: live.then(std::time::Instant::now),
+                    expanded,
+                    expanded_calls: [false; MAX_CHAT_TOOL_DETAILS],
+                    expanded_output: false,
+                    display,
+                    show_full: false,
+                }),
+                expanded: false,
+                streaming: false,
+                stream: None,
+                markdown: std::sync::OnceLock::new(),
+                canvas_reply: std::sync::OnceLock::new(),
+                literal: std::sync::OnceLock::new(),
+                turn: None,
+                source_timestamp: None,
+                worked_ms: None,
+            worked_end: 0,
+            worked_answer: None,
+            }));
+            return;
+        }
+        agent_bridge::AgentEvent::ToolUpdate { id, name, output } => {
+            finish_chat_streaming(messages);
+            update_chat_tool(messages, id, name, output, ToolState::Running, live);
+            return;
+        }
+        agent_bridge::AgentEvent::ToolEnd {
+            id,
+            name,
+            output,
+            failed,
+        } => {
+            finish_chat_streaming(messages);
+            update_chat_tool(
+                messages,
+                id,
+                name,
+                output,
+                if failed {
+                    ToolState::Failed
+                } else {
+                    ToolState::Completed
+                },
+                live,
+            );
+            return;
+        }
+        agent_bridge::AgentEvent::Codemode { tool_id, mut report } => {
+            if let Some(message) = messages.iter_mut().rev().take_while(|message| message.role != ChatRole::User).find(|message| {
+                message.tool.as_ref().is_some_and(|tool| {
+                    tool.name == "codemode" && tool.id.as_ref() == Some(&tool_id)
+                        && (tool.state == ToolState::Running || report.elapsed_ms.is_some())
+                })
+            }) && let Some(tool) = Arc::make_mut(message).tool.as_mut() {
+                report.calls.truncate(embedded::MAX_CODEMODE_CALLS);
+                tool.codemode_report = Some(Arc::new(report));
+            }
+            return;
+        }
+        agent_bridge::AgentEvent::Subagents { tool_id, workers } => {
+            if let Some(message) = messages.iter_mut().rev().find(|message| {
+                message
+                    .tool
+                    .as_ref()
+                    .is_some_and(|tool| tool.id.as_deref() == Some(tool_id.as_str()))
+            }) {
+                if let Some(tool) = Arc::make_mut(message).tool.as_mut() {
+                    subagent_chat::update_workers(&mut tool.workers, workers);
+                }
+            } else {
+                push_chat_event_inner(
+                    messages,
+                    agent_bridge::AgentEvent::ToolStart {
+                        id: Some(tool_id),
+                        name: "task".into(),
+                        input: String::new(),
+                    },
+                    live,
+                );
+                if let Some(tool) = messages
+                    .last_mut()
+                    .and_then(|message| Arc::make_mut(message).tool.as_mut())
+                {
+                    subagent_chat::update_workers(&mut tool.workers, workers);
+                }
+            }
+            return;
+        }
+        agent_bridge::AgentEvent::Text(text) => (ChatRole::Assistant, text),
+        agent_bridge::AgentEvent::Thinking(text) => (ChatRole::Thinking, text),
+        agent_bridge::AgentEvent::Status(text) => (ChatRole::Status, text),
+        agent_bridge::AgentEvent::Tool(text) => (ChatRole::Tool, text),
+        agent_bridge::AgentEvent::Error(text) => (ChatRole::Error, text),
+        // The session title is metadata, not transcript content.
+        agent_bridge::AgentEvent::Title(_)
+        | agent_bridge::AgentEvent::Usage(_)
+        | agent_bridge::AgentEvent::ContextUpdate(_)
+        | agent_bridge::AgentEvent::AcpEffort(_)
+        | agent_bridge::AgentEvent::Done
+        | agent_bridge::AgentEvent::Closed => return,
+    };
+    if messages.last().is_some_and(|last| last.role != role) {
+        finish_chat_streaming(messages);
+    }
+    if matches!(role, ChatRole::Assistant | ChatRole::Thinking)
+        && append_chat_stream_delta(messages, role, &text, false)
+    {
+        return;
+    }
+    let mut message = ChatMessage::new(role, text);
+    if matches!(role, ChatRole::Assistant | ChatRole::Thinking) {
+        message.streaming = true;
+        refresh_stream_view(&mut message, true);
+    }
+    messages.push(Arc::new(message));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AgentDialogPage {
+    Auth,
+    Models,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ModelPickerFilter {
+    All,
+    Favorites,
+    Provider(String),
+}
+
+#[derive(Default)]
+struct AgentCatalogData {
+    providers: Vec<agent_auth::Provider>,
+    models: Vec<agent_auth::AgentModel>,
+}
+
+type AcpProbe = (usize, Option<Result<crate::acp_session::Probe, String>>);
+type AcpModelNames = std::collections::HashMap<String, std::collections::HashMap<String, String>>;
+type AcpEffortProbe = (agent_auth::AgentModel, smol::channel::Receiver<crate::acp_session::Effort>, smol::Task<()>);
+
+fn model_label<'a>(model: &'a agent_auth::AgentModel, acp_names: &'a AcpModelNames) -> &'a str {
+    acp_names.get(&model.provider).and_then(|names| names.get(&model.id))
+        .map_or_else(|| model.display_id(), String::as_str)
+}
+
+#[derive(Default)]
+struct AgentCatalog {
+    data: AgentCatalogData,
+    acp_data: AgentCatalogData,
+    acp_cwd: Option<PathBuf>,
+    acp_loaded: bool,
+    acp_model_names: Rc<AcpModelNames>,
+    acp_efforts: HashMap<agent_auth::AgentModel, crate::acp_session::Effort>,
+    acp_model_effort: Option<(agent_auth::AgentModel, crate::acp_session::Effort)>,
+    acp_effort_pending: Option<AcpEffortProbe>,
+    acp_effort_queued: Option<agent_auth::AgentModel>,
+    acp_errors: [Option<String>; crate::acp_agents::AGENTS.len()],
+    acp_pending: Option<(smol::channel::Receiver<AcpProbe>, smol::Task<()>)>,
+    loaded: bool,
+    error: Option<String>,
+    pending: Option<std::sync::mpsc::Receiver<Result<AgentCatalogData, String>>>,
+    invalidated: bool,
+}
+
+impl AgentCatalog {
+    fn provider_name(&self, id: &str) -> String {
+        self.data
+            .providers
+            .iter()
+            .chain(&self.acp_data.providers)
+            .find(|p| p.id == id)
+            .and_then(|p| p.name.clone())
+            .unwrap_or_else(|| provider_display_name(id))
+    }
+
+    fn refresh(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.error = None;
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        self.pending = Some(receiver);
+        std::thread::spawn(move || {
+            load_provider_icons();
+            let models = agent_auth::available_models();
+            let providers = agent_auth::providers();
+            let result = models.and_then(|models| {
+                providers.map(|providers| AgentCatalogData { providers, models })
+            });
+            let _ = sender.send(result);
+            crate::agent_bridge::signal_wake();
+        });
+    }
+
+    fn refresh_acp(
+        &mut self,
+        enabled: bool,
+        cwd: Option<PathBuf>,
+        force: bool,
+        preferred: Option<&agent_auth::AgentModel>,
+    ) {
+        let cwd = cwd.filter(|path| path.is_absolute());
+        if !enabled || self.acp_cwd != cwd {
+            self.acp_pending = None;
+            self.acp_data = AgentCatalogData::default();
+            self.acp_model_names = Rc::default();
+            self.acp_efforts.clear();
+            self.acp_model_effort = None;
+            self.acp_effort_pending = None;
+            self.acp_effort_queued = None;
+            self.acp_errors = Default::default();
+            self.acp_cwd = None;
+            self.acp_loaded = false;
+        }
+        if force {
+            self.acp_pending = None;
+            self.acp_effort_pending = None;
+            self.acp_effort_queued = None;
+            crate::acp_session::clear_cached_sessions();
+        }
+        if !enabled || self.acp_pending.is_some() || (!force && self.acp_loaded) {
+            return;
+        }
+        self.acp_cwd.clone_from(&cwd);
+        self.acp_model_effort = None;
+        self.acp_effort_pending = None;
+        self.acp_effort_queued = None;
+        use crate::acp_agents::AGENTS;
+        let preferred_provider = preferred.map(|model| model.provider.clone());
+        let (sender, receiver) = smol::channel::bounded(AGENTS.len());
+        let task = smol::spawn(async move {
+            let paths = smol::unblock(crate::acp_agents::discover).await;
+            let cwd = cwd.as_deref();
+            let worker = |offset| {
+                let paths = &paths;
+                let sender = &sender;
+                let preferred_provider = preferred_provider.clone();
+                async move {
+                    for (index, path) in paths.iter().enumerate().skip(offset).step_by(3) {
+                        let result = match path {
+                            Some(path) => {
+                                let retain = preferred_provider.as_deref() == Some(AGENTS[index].id);
+                                Some(crate::acp_session::probe_with_cache(
+                                    &AGENTS[index],
+                                    path.clone(),
+                                    cwd,
+                                    retain,
+                                )
+                                .await)
+                            }
+                            None => None,
+                        };
+                        if sender.try_send((index, result)).is_err() {
+                            break;
+                        }
+                        crate::agent_bridge::signal_wake();
+                    }
+                }
+            };
+            smol::future::zip(worker(0), smol::future::zip(worker(1), worker(2))).await;
+            sender.close();
+            crate::agent_bridge::signal_wake();
+        });
+        self.acp_pending = Some((receiver, task));
+    }
+
+    fn probe_acp_effort(&mut self, model: Option<agent_auth::AgentModel>, needs_session: bool) {
+        if !needs_session {
+            return;
+        }
+        let Some(model) = model.filter(|model| model.is_acp() && !model.id.is_empty()) else { return; };
+        let Some(cwd) = self.acp_cwd.clone() else { return; };
+        let Some(agent) = crate::acp_agents::by_id(&model.provider) else { return; };
+        let effort_known = self.acp_efforts.contains_key(&model)
+            || self.acp_model_effort.as_ref().is_some_and(|(cached, _)| cached == &model)
+            || crate::acp_session::cached_probe(agent, &cwd)
+                .is_some_and(|probe| probe.current.as_deref() == Some(model.id.as_str()));
+        let session_ready = crate::acp_session::cached_session_model(agent, &cwd)
+            .as_deref()
+            == Some(model.id.as_str());
+        if effort_known && session_ready {
+            return;
+        }
+        if self.acp_effort_pending.as_ref().is_some_and(|(pending, ..)| pending == &model) {
+            self.acp_effort_queued = None;
+            return;
+        }
+        // Keep one preparation worker alive across rapid model changes. It
+        // reuses the cached ACP session instead of canceling and reconnecting.
+        if self.acp_effort_pending.is_some() {
+            self.acp_effort_queued = Some(model);
+            return;
+        }
+        let id = model.id.clone();
+        let (sender, receiver) = smol::channel::bounded(1);
+        let task = smol::spawn(async move {
+            if let Ok(effort) = crate::acp_session::prepare_selected(agent, &cwd, &id).await {
+                let _ = sender.try_send(effort);
+            }
+            sender.close();
+            crate::agent_bridge::signal_wake();
+        });
+        self.acp_effort_pending = Some((model, receiver, task));
+    }
+
+    fn invalidate_acp(&mut self) {
+        self.acp_pending = None;
+        self.acp_effort_pending = None;
+        self.acp_effort_queued = None;
+        self.acp_loaded = false;
+        crate::acp_session::clear_cached_sessions();
+    }
+
+    fn poll_acp(&mut self) -> bool {
+        use smol::channel::TryRecvError;
+        let mut changed = false;
+        let mut next_effort = None;
+        if let Some((model, receiver, task)) = self.acp_effort_pending.take() {
+            match receiver.try_recv() {
+                Ok(effort) => {
+                    self.acp_efforts.insert(model.clone(), effort.clone());
+                    self.acp_model_effort = Some((model, effort));
+                    next_effort = self.acp_effort_queued.take();
+                    changed = true;
+                }
+                Err(TryRecvError::Closed) => {
+                    next_effort = self.acp_effort_queued.take();
+                }
+                Err(TryRecvError::Empty) => {
+                    self.acp_effort_pending = Some((model, receiver, task));
+                }
+            }
+        }
+        if let Some(next) = next_effort {
+            self.probe_acp_effort(Some(next), true);
+        }
+        while let Some((receiver, _)) = &self.acp_pending {
+            match receiver.try_recv() {
+                Ok((index, result)) => {
+                    self.apply_acp_probe(index, result);
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Closed) => {
+                    self.acp_pending = None;
+                    self.acp_loaded = true;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn apply_acp_probe(&mut self, index: usize, result: Option<Result<crate::acp_session::Probe, String>>) {
+        let agent = &crate::acp_agents::AGENTS[index];
+        self.acp_data.providers.retain(|provider| provider.id != agent.id);
+        self.acp_data.models.retain(|model| model.provider != agent.id);
+        let names = Rc::make_mut(&mut self.acp_model_names);
+        names.remove(agent.id);
+        self.acp_errors[index] = None;
+        self.acp_efforts.retain(|model, _| model.provider != agent.id);
+        let probe = match result {
+            Some(Ok(probe)) => probe,
+            Some(Err(error)) => { self.acp_errors[index] = Some(error); return; }
+            None => return,
+        };
+        self.acp_data.providers.push(agent_auth::Provider {
+            id: agent.id.into(),
+            name: Some(provider_display_name(agent.id)),
+            custom: false,
+            ready: true,
+            source: Some("acp".into()),
+        });
+        let provider_names = names.entry(agent.id.into()).or_default();
+        let as_model = |id| agent_auth::AgentModel { provider: agent.id.into(), id, backend: agent_auth::ModelBackend::Acp };
+        if let Some(current) = probe.current {
+            self.acp_efforts.insert(as_model(current), probe.effort.clone());
+        }
+        self.acp_efforts.insert(as_model(String::new()), probe.effort);
+        let start = self.acp_data.models.partition_point(|model| model.provider.as_str() < agent.id);
+        self.acp_data.models.splice(start..start, probe.models.into_iter().map(|model| {
+            provider_names.insert(model.id.clone(), model.name);
+            model.id
+        }).chain(std::iter::once(String::new())).map(as_model));
+    }
+
+    fn invalidate(&mut self) {
+        if self.pending.is_some() {
+            self.invalidated = true;
+        } else {
+            self.refresh();
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+
+        let acp_changed = self.poll_acp();
+        let Some(receiver) = &self.pending else {
+            return acp_changed;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return acp_changed,
+            Err(TryRecvError::Disconnected) => Err("Model discovery stopped unexpectedly.".into()),
+        };
+        self.pending = None;
+        if std::mem::take(&mut self.invalidated) {
+            self.refresh();
+        } else {
+            match result {
+                Ok(data) => {
+                    *CUSTOM_PROVIDER_IDS.write() = data
+                        .providers
+                        .iter()
+                        .filter(|provider| provider.custom)
+                        .map(|provider| provider.id.clone())
+                        .collect();
+                    self.data = data;
+                    self.loaded = true;
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        true
+    }
+}
+
+struct AuthModal {
+    page: AgentDialogPage,
+    model_filter: ModelPickerFilter,
+    model_scroll: VirtualListScrollHandle,
+    // Transient keyboard highlight for this popup, not a saved selection.
+    model_cursor: Rc<std::cell::Cell<Option<usize>>>,
+    effort_dragging: Rc<std::cell::Cell<bool>>,
+    provider_scroll: VirtualListScrollHandle,
+    _filter_subscription: gpui::Subscription,
+    focus: gpui::FocusHandle,
+    cwd: PathBuf,
+    methods_discovery: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    custom_provider: Option<[Entity<InputState>; 5]>,
+    provider_operation: Option<std::sync::mpsc::Receiver<Result<Option<String>, String>>>,
+    filter: Entity<InputState>,
+    input: Entity<InputState>,
+    login: Option<agent_auth::Login>,
+    selected: Option<String>,
+    output: String,
+    error: Option<String>,
+}
+
+impl AuthModal {
+    fn filter_models(&mut self, filter: ModelPickerFilter) {
+        self.model_filter = filter;
+        self.model_cursor.set(None);
+        self.effort_dragging.set(false);
+        self.model_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+    }
+
+    fn discover_auth_methods(&mut self) {
+        if self.methods_discovery.is_some() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        self.methods_discovery = Some(receiver);
+        let cwd = self.cwd.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(embedded::refresh_auth_methods(&cwd));
+            crate::agent_bridge::signal_wake();
+        });
+    }
+}
+
+type ModelBridge = agent_bridge::AgentBridge;
+
+struct WorkerView {
+    index: usize,
+    id: String,
+    conversation_key: String,
+    messages: Vec<Arc<ChatMessage>>,
+    expanded: HashSet<usize>,
+    full_output: HashSet<usize>,
+    expanded_tool_groups: HashMap<String, HashSet<usize>>,
+    expanded_turns: HashMap<String, HashSet<usize>>,
+    list_state: TranscriptListState,
+    list_key: std::cell::Cell<u64>,
+    row_cache: std::rc::Rc<std::cell::RefCell<ChatRowCache>>,
+    _load: Option<gpui::Task<()>>,
+}
+
+struct ChatListSource<'a> {
+    conversation_key: &'a str,
+    messages: &'a [Arc<ChatMessage>],
+    running: bool,
+    list_state: &'a TranscriptListState,
+    list_key: &'a std::cell::Cell<u64>,
+    row_cache: &'a std::rc::Rc<std::cell::RefCell<ChatRowCache>>,
+    expanded_tool_groups: &'a HashMap<String, HashSet<usize>>,
+    expanded_turns: &'a HashMap<String, HashSet<usize>>,
+}
+
+/// Owned worker display data, refreshed only when worker activity changes.
+#[derive(Clone)]
+struct WorkerRowSnapshot {
+    index: usize,
+    id: String,
+    avatar: usize,
+    title: String,
+    status: &'static str,
+    detail: Option<SharedString>,
+}
+
+impl WorkerRowSnapshot {
+    fn is_active(&self) -> bool {
+        matches!(self.status, "is starting" | "is working")
+    }
+}
+
+const STOPPED_TURN_STATUS: &str = "Stopped by user";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChatActivity {
+    label: SharedString,
+    tooltip: SharedString,
+    failed: bool,
+}
+
+struct ToolGroupSummary {
+    icon: gpui_component::IconName,
+    label: SharedString,
+    failed: usize,
+    running: usize,
+}
+
+/// One virtualized transcript unit. Settled history stays measured and is not
+/// rebuilt when the active reply grows.
+enum ChatRow {
+    Worked {
+        start: usize,
+        elapsed_ms: Option<u64>,
+        outcome: Option<&'static str>,
+        open: bool,
+        has_details: bool,
+        calls: usize,
+        failed: usize,
+    },
+    Subagents {
+        start: usize,
+        rows: Vec<WorkerRowSnapshot>,
+    },
+    ToolGroup {
+        start: usize,
+        messages: Arc<[Arc<ChatMessage>]>,
+        summary: ToolGroupSummary,
+        live: bool,
+        open: bool,
+    },
+    ToolCall {
+        index: usize,
+        message: Arc<ChatMessage>,
+        live: bool,
+    },
+    Message {
+        index: usize,
+        message: Arc<ChatMessage>,
+        live: bool,
+        copy_range: Option<(usize, usize)>,
+    },
+    Running(ChatActivity),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ChatRowKey(usize, ChatRowKind);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ChatRowKind {
+    Worked,
+    Tools,
+    Message,
+    Subagents,
+    Running,
+}
+
+impl ChatRow {
+    fn scroll_key(&self) -> ChatRowKey {
+        match self {
+            Self::Worked { start, .. } => ChatRowKey(*start, ChatRowKind::Worked),
+            Self::Message { index, .. } | Self::ToolCall { index, .. } => {
+                ChatRowKey(*index, ChatRowKind::Message)
+            }
+            Self::ToolGroup { start, .. } => ChatRowKey(*start, ChatRowKind::Tools),
+            Self::Subagents { start, .. } => ChatRowKey(*start, ChatRowKind::Subagents),
+            Self::Running(_) => ChatRowKey(usize::MAX, ChatRowKind::Running),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct ChatRowCheckpoint {
+    cursor: usize,
+    turn_start: usize,
+    last_assistant_row: Option<usize>,
+    worked: Option<WorkedRange>,
+}
+
+#[derive(Clone, Copy)]
+struct WorkedRange { start: usize, end: usize, answer: Option<usize>, open: bool }
+
+#[derive(Default)]
+struct ChatRowCache {
+    conversation: Option<String>,
+    rows: Vec<ChatRow>,
+    checkpoints: Vec<ChatRowCheckpoint>,
+    scroll_rows: Vec<ChatRowKey>,
+    scroll_dirty_from: usize,
+    state: ChatRowCheckpoint,
+    message_count: usize,
+    running: bool,
+    tail: usize,
+    dirty: bool,
+    workers_dirty: bool,
+    workers: Vec<WorkerRowSnapshot>,
+    activity: Option<ChatActivity>,
+    #[cfg(test)]
+    built_rows: usize,
+}
+
+impl ChatRowCache {
+    fn list_item_count(&self) -> usize {
+        self.rows.len()
+            - usize::from(
+                self.rows.len() > 1 && matches!(self.rows.last(), Some(ChatRow::Running(_))),
+            )
+    }
+
+    fn invalidate_from(&mut self, index: usize) {
+        if self.dirty && index >= self.state.cursor {
+            return;
+        }
+        let mut row = self
+            .checkpoints
+            .partition_point(|checkpoint| checkpoint.cursor <= index)
+            .saturating_sub(1);
+        while row > 0 && self.checkpoints[row - 1].cursor == self.checkpoints[row].cursor {
+            row -= 1;
+        }
+        if let Some(checkpoint) = self.checkpoints.get(row).copied() {
+            self.state = checkpoint;
+            self.scroll_dirty_from = self.scroll_dirty_from.min(row);
+            self.rows.truncate(row);
+            self.checkpoints.truncate(row);
+        }
+        self.dirty = true;
+    }
+
+    fn invalidate_workers(&mut self) {
+        self.workers_dirty = true;
+        let first = self
+            .workers
+            .first()
+            .map_or(self.state.cursor, |worker| worker.index);
+        self.invalidate_from(first);
+    }
+
+    fn release_cached(&mut self) -> Self {
+        let conversation = self.conversation.take();
+        let scroll_rows = std::mem::take(&mut self.scroll_rows);
+        std::mem::replace(
+            self,
+            Self {
+                conversation,
+                scroll_rows,
+                dirty: true,
+                workers_dirty: true,
+                ..Default::default()
+            },
+        )
+    }
+}
+
+/// Row storage is shared with list callbacks; invalidation drops mutable
+/// message handles before the next event, avoiding copy-on-write of live text.
+struct ChatSnapshot {
+    markdown: Option<gpui_component::text::AgentMarkdownContext>,
+    work_started_at: Option<u64>,
+    focused_layout: bool,
+    pane_id: usize,
+    conversation: SharedString,
+    tokens: ThemeTokens,
+    rows: std::rc::Rc<std::cell::RefCell<ChatRowCache>>,
+    list_state: Option<TranscriptListState>,
+    preserve_anchor: bool,
+    host: UiHost,
+    inline_canvas: Option<InlineCanvasView>,
+}

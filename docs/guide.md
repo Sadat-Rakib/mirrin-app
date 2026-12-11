@@ -1,0 +1,316 @@
+# Mirrin user guide
+
+[← Mirrin](../README.md) · [Getting started](#getting-started) · [Connect your agents](#connect-your-agents) · [Configuration](#configuration)
+
+## Workspace
+
+New sessions use Mirrin’s built-in agent by default. To run a shell or a terminal-based agent, choose **Terminal** from **New thread** (`Ctrl/Cmd+N`). Agent and terminal sessions share the same sidebar, and switching between them keeps your conversations, drafts, and running shells in place.
+
+Terminal shells and their I/O threads start when a pane is first shown or sent input, rather than for every restored tab. Native agent runtimes start on the first prompt. Idle background tabs release disposable view caches and safely settled embedded agent runtimes; opening the conversation again preserves its history, and the next prompt resumes its saved session.
+
+Running commands, blocked agents, and queued work stay live. Already-started shells, terminal buffers, and conversation text remain in memory to preserve state. Legacy RPC agent runtimes remain resident because that backend cannot prove background work has settled.
+
+### Right panel and Git
+
+An empty right panel in Agent mode opens a surface picker for Terminal, Files, Diff, and Browser. **+** opens the same picker from an existing tab. Terminal tabs take input directly at the shell prompt. Hiding the panel keeps its shells running; restarting Mirrin restores the tabs and their selection, not the shell processes.
+
+Drag the divider between chat and the surface to resize them. Drag it far left to hide chat completely, then drag right from the surface’s left edge to bring chat back.
+
+The Files surface restores open files, unsaved drafts, expanded folders, and the commit message. Use Refresh to pick up external changes. Editing supports UTF-8 files up to 1 MiB and eight open tabs; saves refuse to overwrite a file changed on disk. Read-only diff snapshots and scroll positions are transient.
+
+In the desktop composer, press `Ctrl+V` (`Cmd+V` on macOS) to attach a copied image or screenshot without changing your draft.
+
+The chat's right-side menu shows the branch, current commit, and working-tree changes for that chat's directory. Chats sharing a worktree share its changes. Open **Commit** to review and stage files, commit, fetch or push to `origin`, or pull from the tracked branch (fast-forward only).
+
+To see GitHub pull request status in Mirrin, install [GitHub CLI](https://cli.github.com/) and run `gh auth login`. Mirrin automatically links a new PR to its chat when you create it from the chat menu or when the chat's shell tool successfully runs `gh pr create`. It also discovers PRs created elsewhere when only one chat is associated with the PR's branch or worktree. Mirrin looks up the pushed branch on `origin`, using `upstream` as the base repository for a configured fork.
+
+If several chats share a branch, use **Link pull request** in the chat menu or the sidebar row's context menu to choose the owner by URL or PR number. **Unlink** removes the association without closing the PR. Linked PRs survive restarts and update automatically, even after you switch branches.
+
+**Clear saved sessions & history** leaves live shells open but pauses workspace and scrollback saves until you restart Mirrin. Settings are kept.
+
+Browser runs on x64 and ARM64 Linux, macOS, and Windows. The address bar opens HTTP and HTTPS URLs, including local development servers, and sends keywords to Google Search. The first page downloads and verifies the OpenCode Rune Chromium engine. On Linux, install `bubblewrap` and enable unprivileged user namespaces: Mirrin isolates this engine from your home directory and desktop session because the upstream Linux bundle disables Chromium's sandbox. Windows may require the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Mirrin caps Browser frames at roughly two megapixels; pages can look softer in large panes. Your tabs and site data restore; back/forward history does not.
+
+On Linux, Browser audio plays through PulseAudio or PipeWire’s PulseAudio compatibility service. The Linux sandbox can play sound but cannot record from your microphone or system audio.
+
+### Sidebar
+
+The sidebar groups pinned and active threads above the Working, Snoozed, and Settled shelves. In the project filter, Shift-click projects to combine scopes or turn on **Project folders** for collapsible project groups. Ctrl/Cmd-click threads to select multiple rows; Shift-click extends the selection. Drag or right-click to act on the selection. Archived threads can be restored from Settings.
+
+**New thread** (`Ctrl/Cmd+N`) opens the picker. Choose a project to start an agent chat, or choose **No project** (shortcut: `Ctrl+Alt+N`, or `Cmd+Option+N` on macOS) to start one without opening a folder.
+
+Choose **Terminal** in the same picker to open a standalone shell as a sidebar session, not as a tab in the right panel. It starts in the current project's folder, or in its own working directory under `scratch/` in the Mirrin data directory if no project is active. Projectless chats also get their own scratch directories. The terminal session restores like other workspace sessions; the shell process does not survive a restart.
+
+`Ctrl/Cmd+Shift+N` starts a thread in the current context, `Ctrl/Cmd+K` searches titles and saved conversation messages, and `Ctrl/Cmd+B` toggles the sidebar. Use `F6` to move between the sidebar and workspace. Double-click the resize edge to reset its width. Labels, ordering, and shelf state survive restart; the current multi-selection does not.
+
+Desktop screen readers can find, focus, and open sidebar sessions. Each session exposes its title and agent status without the changing elapsed-time label.
+
+In the **New thread** picker, choose **Create bot** below **No project**. The bot’s projectless chat can be renamed independently of the bot profile and follows the same drag ordering, pins, and shelves as other threads. Profiles are saved in `workspace.json`; chats follow the session and history restore settings. Editing instructions applies to the next turn. Deleting a bot also deletes its dedicated chat.
+
+### Themes
+
+Choose desktop and terminal palettes in **Settings → Themes** and light, dark, or system mode in **Appearance**. If you edit colors in `settings.json`, use **Reload theme** to apply them.
+
+### Keyboard shortcuts
+
+Open **Settings → Keyboard shortcuts** to search and rebind desktop commands for threads, panes, agent chat, the prompt, files, and the terminal. Click a binding and press a key to record it. Use **+** to add another stroke (up to four), **Unbind** to disable a command, or **Reset** to restore its default. The command palette (`Ctrl+Shift+P`, or `Cmd+Shift+P` on macOS) runs available commands even when they have no shortcut.
+
+You can also set `keybinds` in Mirrin’s `settings.json` and choose **Reload from file** in Keyboard shortcuts:
+
+```jsonc
+"keybinds": {
+  "prompt.submit": "mod+enter",
+  "pane.splitRight": "mod+; right, f8",
+  "terminal.copy": "none"
+}
+```
+
+`mod` is Command on macOS and Control elsewhere. `+` combines modifiers with a key, spaces separate consecutive strokes, commas separate alternatives, and `none` unbinds an action. Use `comma` or `plus` to bind those literal keys. Shortcuts apply only in their relevant views; ordinary editor input, shell commands, and the standalone `mirrin tui` keep their own key handling.
+
+## Getting Started
+
+Download Mirrin from [GitHub Releases](https://github.com/Sadat-Rakib/mirrin-app/releases) or build it from source.
+
+On launch, supported official desktop builds check for a stable update and download it in the background. Watch the progress beside the right-panel button, then choose **Restart to update** when you’re ready to close your running terminals. Mirrin never restarts itself automatically. You can also check manually in **Settings → Updates**, including from source builds. From your shell, run `mirrin update --check` to check without installing, or exit the TUI and run `mirrin update` to install. Portable x64 and ARM64 builds on Linux, macOS, and Windows, plus Linux x64 AppImages, use verified binary deltas when available and fall back to the full package. Windows x64 MSI installs upgrade through Windows Installer. Update Linux DEB, RPM, and Arch installs through their package manager.
+
+If your current release predates the updater, install the first release that includes it using your usual installation method.
+
+With `mirrin` on your `PATH`, run `mirrin` from any project folder to start the coding-agent TUI in your current terminal. If no provider is connected, use `/login` inside the TUI. For scripts, configure credentials with `mirrin auth login --provider <id>`. Run `mirrin gui` to open the desktop workspace, or `mirrin --help` for CLI options. Both modes ship in the same executable.
+
+Press `Ctrl+V` or `Alt+V` in the TUI to attach a copied image. Each image gets an inline label such as `[Image 1]`. Reference those numbers in your instructions or delete a label to omit its image. Use `Alt+V` if your terminal intercepts `Ctrl+V`.
+
+### npm launcher
+
+The launcher in [`cli/`](../cli/) requires Node.js 22 or later. It downloads and verifies the
+latest Mirrin binary from GitHub Releases on first run. It uses the x64 and ARM64 portable
+builds for Linux (glibc), macOS (Intel and Apple Silicon), and Windows.
+
+Run:
+
+```sh
+npx mirrin-code                     # Try the desktop app
+npm install -g mirrin-code
+mirrin                              # Start the TUI
+mirrin gui                          # Open the desktop app
+mirrin gui install                  # Register Mirrin in your desktop's app launcher
+mirrin update                       # Update the downloaded Mirrin binary
+```
+
+Run `mirrin gui remove` to remove the desktop entry. Mirrin keeps the downloaded binary in
+the `launcher` directory under the platform's Mirrin data directory so desktop shortcuts
+and the terminal command can share it. Update the npm launcher itself with
+`npm install -g mirrin-code@latest`.
+
+To build the TypeScript launcher, use Node.js 22.12 or later and run `npm ci` followed
+by `npm run build` in [`cli/`](../cli/). Vite builds both CLI entry points into `dist/`.
+`npm pack` builds and packages the CLI for local testing:
+
+```sh
+cd cli
+npm ci
+npm pack
+npx --package=./mirrin-code-0.1.1.tgz -- mirrin-code
+```
+
+Publish the launcher with `npm publish` from `cli/` after the matching portable binaries
+are available in the latest stable GitHub release. A GitHub release doesn't update the npm
+launcher: when adding a platform, test the packed launcher on that platform before publishing
+and verify `npx mirrin-code@latest` there afterward.
+
+On Linux, the launcher sets `MIRRIN_SKIP_DESKTOP_ENTRY=1` to leave desktop registration
+to `mirrin gui install`. Older Mirrin builds may still register a desktop entry on launch.
+
+### Prerequisites
+
+Install [Rust](https://www.rust-lang.org/tools/install) version 1.94.1 or newer.
+
+For native Windows ARM64 builds, install the x64 MSVC build tools and run `rustup target add x86_64-pc-windows-msvc` as well.
+
+**Linux dependencies (Ubuntu/Debian)**
+
+```bash
+sudo apt install -y libwayland-dev libxkbcommon-dev libfontconfig1-dev libssl-dev cmake pkg-config
+```
+
+### Installation
+
+Clone the repository:
+
+```bash
+git clone https://github.com/Sadat-Rakib/mirrin-app.git
+cd mirrin-app
+cargo run
+```
+
+`cargo run` opens the desktop app. To try the agent TUI from source, run `cargo run -- tui`. It defaults to the compact Red theme. Use `/theme` to switch palettes.
+
+For an optimized release build:
+
+```bash
+cargo build --release
+```
+
+To install the command from source, run `cargo install --path . --locked` and make sure Cargo’s `bin` directory is on your `PATH`. For a portable download, put the `mirrin` executable or AppImage (named `mirrin`) in a directory on your `PATH`.
+
+### Code signing
+
+Windows builds are not code-signed yet, so Windows SmartScreen may show a warning the first time you run Mirrin. Every release file has a `.sha256` checksum beside it.
+
+Native agent chat sends requests to the model provider you select. Third-party agents and tools are subject to their own privacy policies.
+
+## Connect Your Agents
+
+Install and authenticate your preferred AI coding agent CLIs.
+
+Configure Mirrin integrations:
+
+```bash
+mirrin integration setup
+```
+
+Check integration status:
+
+```bash
+mirrin integration status
+```
+
+Diagnose configuration issues:
+
+```bash
+mirrin integration doctor
+```
+
+To use Mirrin's native AI chat, switch a terminal pane to **Agent** mode and run `/auth` to connect your model provider. For Cloudflare Workers AI, also set `CLOUDFLARE_ACCOUNT_ID` in Mirrin's environment.
+
+To use an existing CLI account, turn on **Settings → ACP Agents → Enable ACP agents**. Mirrin detects ACP-capable versions of **OpenCode**, **Antigravity CLI**, **Cursor**, **Devin**, **Grok**, **Factory Droid**, and **Oh My Pi**. **Pi** connects directly through the installed `pi` CLI. Mirrin uses Pi’s built-in Codemode for workspace tools, applies the selected permission mode to each nested call, and disables third-party Pi extensions in these sessions. Update Pi if it can’t load Codemode or Mirrin’s approval hook. `pi-acp` remains a fallback and follows the adapter’s own approval behavior. **Codex** and **Claude Code** require the separate `codex-acp` and `claude-agent-acp` adapters. Mirrin does not install adapters automatically. Settings → ACP Agents can check and update verified global npm installations; other installation methods must use their original installer. ACP usage shows reported workspace context usage and, when requested, account limits from the local Codex CLI. Antigravity requires `agy` 1.5.0 or newer; the desktop app alone is not enough.
+
+The model picker lists the models each agent exposes for the current pane’s working directory, or **Use agent default** if it exposes no models. Mirrin reuses the last check when you reopen the picker in the same folder and keeps the selected agent’s initialized session warm, so model changes and the first prompt do not repeat the ACP handshake. After installing a CLI or changing accounts, use **Refresh models** in ACP Settings. Mirrin reuses existing CLI sign-ins. If sign-in is required, choose **Manage CLI sign-in**, run the prefilled command, and refresh the model list. In Pi and Oh My Pi, use `/login` inside the CLI. Credentials stay with the CLI.
+
+ACP tool approvals follow Mirrin’s current mode. **Full access** grants one-time approvals; **Approve for me** grants requests marked as reads or searches and asks for other actions; **Ask for approval** shows each request. For ACP adapters, these modes only cover approval requests the adapter sends to Mirrin. They are not a sandbox and do not override CLI restrictions. Mirrin’s Plan Mode and `@browser` are not available for ACP chats.
+
+When an agent exposes adjustable reasoning effort for the selected model, choose a level in the model picker. Mirrin remembers the choice per pane and model and applies it before the next prompt. Adapters that do not expose a reasoning setting keep their CLI default.
+
+The Context panel shows usage reported by the CLI; fields the CLI doesn’t report stay blank. ACP cost, when reported, covers the CLI session, not earlier sessions in the saved transcript. Mirrin saves the transcript and selected model; after a restart it gives a new ACP session recent context from the saved transcript rather than reopening the CLI’s session.
+
+The context ring in a native chat shows tokens used, the context limit, and the percentage full. It updates when a model step reports usage, including steps that finish before the chat turn ends. Click it to open the **Context** tab in the right sidebar. Cost covers the recorded conversation, and unavailable values show as `—`. You can inspect Mirrin's raw transcript records and export the conversation as JSON.
+
+With the Browser pane available, start an Agent chat request with `@browser`, for example `@browser Open http://localhost:3000 and check that the sign-in form renders`. The agent can open tabs in the right-hand Browser pane, inspect visible page content, take screenshots, click, type, and scroll. Browser actions follow the chat's approval mode. The agent can only use its own private tabs in the visible thread; it cannot access your browser tabs or saved sign-ins. Hiding the Browser pauses access, and interacting with an agent tab takes it over from the agent. Agent tabs are not restored after restarting Mirrin.
+
+On platforms without the Browser pane, **Settings → Browser → Install browser** offers the separate `agent-browser` helper where supported. It downloads Chrome for Testing; removing the helper leaves the shared Chrome installation intact.
+
+The first message in a native agent conversation triggers a short title request using the selected model. Mirrin updates the sidebar before streaming the reply, unless the thread was manually renamed. If the title request fails or times out, the reply still starts and Mirrin uses the prompt text as the generated title.
+
+Reasoning starts folded and can be expanded while the agent runs. If an unfinished Markdown block exceeds 8 KiB, chat temporarily shows its latest 8 KiB as plain text; copying keeps the full message, and full Markdown returns when the message finishes.
+
+For an OpenAI-compatible Chat Completions service, choose **OpenAI-compatible API** in `/auth`. Enter a unique provider ID, display name, base URL (including `/v1` if required), API key, and comma-separated model IDs. The provider and models are saved for future sessions; keys use the same credential store as other providers.
+
+The editor shortcut opens the last editor you chose. If you haven’t chosen one, Mirrin uses the first supported editor it finds on your PATH.
+
+Project scripts are saved per project in `settings.json` and run in a new terminal tab using the project directory.
+
+Native agent tools support opt-in compact shell results (`output_mode: "compact"`), saved-log inspection with `output`, compact and paged ripgrep search through `grep`, and up to eight independent read-only operations in `batch`, with up to four running at a time. Compact shell results retain diagnostics and link to the complete sanitized log. Raw shell output is the default. The TUI and native agent chat share these tools through the embedded and legacy RPC backends. In the TUI, press `Ctrl+O` to expand the individual results of a batch.
+
+**Codemode** is the default way the model calls workspace tools. When Codemode is enabled, Mirrin rejects direct workspace tool calls and keeps interactive tools such as asking a question or proposing a plan separate. It runs JavaScript in Mirrin’s embedded QuickJS sandbox (no Node.js or Bun needed), so the agent can search, read based on the results, and return a summary without another model request. Use `searchTools()` and `describeTool()` to discover tools, `Promise.all()` for independent calls, and `return`, `text()`, or `image()` to show results. An optional first line such as `// @options: {"timeout_ms":5000,"max_output_tokens":2000}` sets the script deadline and an approximate text output limit, within Mirrin’s hard caps. The sandbox has no direct shell, filesystem, or network access. Calls through `tools` still go through the active tool set and normal permissions, including Plan Mode. Tool rows show what ran and its status, not its output. Expand a call to see its result or error. **Combined output** shows what the script returned as a whole, which can differ from what any one call returned. Mirrin saves these details with the conversation but doesn’t display scripts or raw tool arguments. For the standalone agent or TUI, `--exclude-tools codemode` restores direct workspace tool calls.
+
+The separate `batch` tool still accepts its optional `codemode` line filter for independent read-only calls; that filter does not run JavaScript.
+
+Tool-result details include observed duration and displayed bytes, not estimated token savings. Aggregate counters are transient and reset on session start or tool reload; they do not change workspace persistence.
+
+In native Agent chat with the embedded backend, the agent can delegate independent tasks to subagents in parallel. Open a worker to see its live preview and saved transcript. The parent receives each worker’s report and a transcript path for detailed output; if a worker stops without a report, the parent sees why and receives recent partial text when available. Workers inherit the parent’s tools and approval rules.
+
+### Skills
+
+Open **Settings → Skills** to install a system skill, import a local folder containing `SKILL.md`, or uninstall a skill. **Add** opens Agent chat with a Skill Creator draft; nothing is sent until you submit it. In the composer, type `/` and choose an installed skill, or type `/skill:<name>` before your request.
+
+Installed skills live at `<Mirrin data directory>/skills/<name>/SKILL.md` (`~/.local/share/mirrin/skills/` on Linux, or `$MIRRIN_DATA_DIR/skills/` with an override). Any agent can create a skill there and Mirrin discovers it automatically. The folder name must match the `name` in the skill’s YAML frontmatter, and the frontmatter must include a `description`. Uninstall removes that directory, not the original folder you imported. Only install skills you trust: their instructions can guide the agent, but they do not change tool permissions. The desktop catalog does not install skills into other agents’ own skill directories.
+
+### Plan Mode
+
+In native Agent chat, choose **Plan Mode** from the `/` menu before describing the task. The agent can read and search files and ask questions, but it cannot edit files or run shell commands while planning. Open the resulting **Plan** card to read the full proposal in the right panel. **Yes, implement this plan** starts a new turn with your normal permissions; submitting feedback stays in Plan Mode, and **Skip** dismisses the approval without running anything. Plans are restored with agent history. Terminal-based agents and the legacy RPC backend do not use Mirrin’s Plan Mode.
+
+### Agent Permissions
+
+Native Agent chat remembers your last selected model and approval mode across tabs and restarts, even when session restore is off. They stay selected until you change them. Disconnecting a provider keeps the model selected; reconnect the provider or pick another model to use it again.
+
+Desktop screen readers can read Mirrin’s approval prompts and choose **Deny**, **Allow once**, or **Allow exact action for this session** when offered. Terminal-based agents manage their own permissions independently.
+
+> **Note:** The legacy `MIRRIN_AGENT_BACKEND=rpc` backend does not enforce Mirrin's approval modes.
+
+The agent CLI uses `.mirrin/` for project resources, `~/.mirrin/agent/` for global configuration, and `MIRRIN_*` environment variables. TUI sessions use the same global session storage as desktop Agent chat (`~/.local/share/mirrin/mirrin/sessions` on Linux), not a folder inside the project. `MIRRIN_DATA_DIR` relocates that shared storage; `--session-dir`, the saved `sessionDir` setting, or `MIRRIN_CODING_AGENT_SESSION_DIR` can explicitly override the TUI session location. `MIRRIN_CODING_AGENT_DIR` overrides the global agent directory. Native extensions must be rebuilt against the Mirrin plugin SDK.
+
+## Configuration
+
+Mirrin automatically saves your workspace, terminal scrollback, and agent conversations in its application data directory.
+
+**Custom data directory**
+
+```bash
+MIRRIN_DATA_DIR=/absolute/path
+```
+
+**Disable workspace restoration**
+
+```bash
+MIRRIN_DISABLE_RESTORE=1
+```
+
+**Disable the token-reduction layer**
+
+```bash
+MIRRIN_TOKEN_EFFICIENCY=0
+```
+
+Settings are stored in your platform's configuration directory.
+
+For status diagnostics, `MIRRIN_STATUS_TRACE=1` logs state transitions and their
+evidence. `MIRRIN_STATUS_DEBUG=1` logs every detection pass, including excerpts
+from the terminal screen.
+
+### Idle sessions
+
+A session you are not looking at releases its render caches immediately and, after
+a quiet period, hibernates: the terminal grid is dropped and the pane keeps only
+its text, a bounded buffer of any output that arrives while it is away, and its
+still-running shell. Returning rebuilds the grid from that text, so waking never
+waits on the disk, and nothing is killed. A pane running a command, a full-screen
+program, or an agent turn stays resident.
+
+```jsonc
+"memory": {
+  "hibernation": true,
+  "idle_after_secs": 0,          // release render caches
+  "hibernate_after_secs": 900,   // drop the terminal grid
+  "terminal_scrollback_lines": 10000
+}
+```
+
+For one run: `MIRRIN_IDLE_SECS`, `MIRRIN_HIBERNATE_SECS`, and
+`MIRRIN_DISABLE_HIBERNATION=1`. `MIRRIN_DIAGNOSTICS=1` appends a per-pane memory and
+lifecycle line to its once-a-second report.
+
+### Token Efficiency
+
+Native agent chat runs a token-reduction layer: it answers repeated file reads and
+identical searches with an "unchanged since turn N" note instead of re-sending
+content, accepts line-anchored edits, compresses noisy tool output, and routes
+conversation titles to a cheaper model. Per-turn token and cache-hit-rate rows are
+appended to `<data>/token-efficiency/turns.jsonl`.
+
+Every capability is switchable from `settings.json`:
+
+```jsonc
+"token_efficiency": {
+  "enabled": true,
+  "read_dedupe": true,
+  "search_cache": true,
+  "anchor_edits": true,
+  "minimize_output": true,
+  "route_cheap_tasks": true,
+  "metrics": true,
+  "dedupe_window_turns": 8,
+  "smol_model": null   // e.g. "anthropic/claude-haiku-4-5"
+}
+```
+
+A stubbed read or search can be forced back to a real one with `{"fresh": true}`.
+The design, the cache's invalidation rules, and the measured savings are in
+[`src/token_efficiency/`](../src/token_efficiency/).

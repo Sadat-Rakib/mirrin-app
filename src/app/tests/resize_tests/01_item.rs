@@ -1,0 +1,2039 @@
+use super::*;
+use gpui::{HeadlessAppContext, Modifiers, VisualContext, VisualTestContext, point, size};
+use std::ops::{Deref, DerefMut};
+
+// VisualTestContext supplies input simulation, while HeadlessAppContext is
+// the public constructor that installs a real renderer. Point the visual
+// context at the headless app and its executors; keep the owner alive for
+// the duration of each test so it can shut the app down afterward.
+pub(crate) struct TestAppContext {
+    visual: gpui::TestAppContext,
+    _headless: HeadlessAppContext,
+}
+
+impl TestAppContext {
+    pub(crate) fn new() -> Self {
+        let text = gpui_platform::current_platform(true).text_system();
+        assert!(
+            !text.all_font_names().is_empty(),
+            "headless visual tests require a real text system and installed fonts; enable gpui-platform's x11 or wayland feature on Linux"
+        );
+        let headless =
+            HeadlessAppContext::with_platform(text.clone(), Arc::new(CombinedAssets), || {
+                let renderer = gpui_platform::current_headless_renderer()?
+                    .ok_or_else(|| anyhow::anyhow!("headless GPU renderer unavailable"))?;
+                Ok(Some(renderer))
+            });
+        let mut visual =
+            gpui::TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, text);
+        visual.app = headless.app.clone();
+        visual.background_executor = headless.background_executor.clone();
+        visual.foreground_executor = headless.foreground_executor.clone();
+        Self {
+            visual,
+            _headless: headless,
+        }
+    }
+}
+
+impl Deref for TestAppContext {
+    type Target = gpui::TestAppContext;
+
+    fn deref(&self) -> &Self::Target {
+        &self.visual
+    }
+}
+
+impl DerefMut for TestAppContext {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.visual
+    }
+}
+
+pub(crate) trait DrawFrame {
+    fn draw_frame(&mut self) -> anyhow::Result<()>;
+    fn draw_commands(&mut self);
+}
+
+impl DrawFrame for VisualTestContext {
+    fn draw_frame(&mut self) -> anyhow::Result<()> {
+        self.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let rendered = window.render_to_image().map(drop);
+            // Production runs next-frame callbacks as soon as the frame is
+            // presented; make headless frames do the same so paint-timing
+            // assertions observe the real ordering.
+            window.simulate_next_frame(cx);
+            rendered
+        })
+    }
+
+    fn draw_commands(&mut self) {
+        self.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+    }
+}
+
+pub(super) fn desktop_accessibility_tree(cx: &mut VisualTestContext) -> serde_json::Value {
+    cx.draw_commands();
+    cx.update(|window, _| {
+        serde_json::from_str(
+            &window
+                .debug_a11y_tree_json()
+                .expect("run with GPUI_A11Y_ACTIVE=1"),
+        )
+        .expect("GPUI accessibility tree JSON")
+    })
+}
+
+pub(super) fn press_accessible_control(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+}
+
+/// One project with a live terminal session for the visual fixtures.
+fn build_app_state(cx: &mut Context<AppState>) -> AppState {
+    let palette = ColorPalette::default();
+    let dir = std::env::current_dir().expect("current dir");
+    let weak = cx.entity().downgrade();
+    let (terminal, pid, generation, terminal_subscription) = AppState::spawn_terminal_view(
+        Some(&dir),
+        palette.clone(),
+        weak,
+        1,
+        None,
+        settings::MemorySettings::default().scrollback(),
+        cx,
+    )
+    .expect("terminal view");
+    let title = SharedString::from("terminal 1");
+
+    let mut pane = TerminalPane::new(1, generation, terminal, title.clone(), title.clone(), pid);
+    pane.terminal_subscription = Some(terminal_subscription);
+    // Tests assert exact history indices; the developer machine's real
+    // shell history must not leak into that.
+    pane.shell_history = Arc::new(Vec::new());
+
+    AppState {
+        projects: vec![Project {
+            id: 1,
+            name: SharedString::from("mirrin"),
+            path: dir,
+            projectless: false,
+            sessions: vec![Session {
+                kind: SessionKind::Terminal,
+                id: 1,
+                uid: paths::uid("s"),
+                scratch_dir: None,
+                title: title.clone(),
+                display_title: title,
+                logo: logos::default_logo(),
+                pane_tree: Some(PaneNode::Leaf(1)),
+                maximized_pane_id: None,
+                panes: vec![pane],
+                status: SessionStatus::Idle,
+            }],
+            active_session_idx: 0,
+            expanded: true,
+            visible_session_count: 5,
+        }],
+        scratch_dir: paths::scratch_dir(),
+        projectless_agent_draft_pending: false,
+        active_project_idx: 0,
+        next_id: 2,
+        session_index: HashMap::from([(1, (0, 0))]),
+        navigation_history: Vec::new(),
+        navigation_position: 0,
+        pane_index: HashMap::from([(1, (0, 0, 0))]),
+        mounted_chat_panes: std::cell::RefCell::new(Vec::new()),
+        project_change_counts: HashMap::new(),
+        git_snapshots: HashMap::new(),
+        github_status: Default::default(),
+        conversation_header_branch: None,
+        conversation_header_menu_focus: cx.focus_handle(),
+        conversation_title_request: None,
+        git_requests: HashMap::new(),
+        git_request_serial: 0,
+        git_worktree_creating: HashSet::new(),
+        palette,
+        focused_pane_id: Some(1),
+        #[cfg(embedded_browser)]
+        visible_browser: None,
+        #[cfg(embedded_browser)]
+        live_canvas: None,
+        sidebar_visible: true,
+        compact_sidebar_open: false,
+        sidebar_focus: cx.focus_handle(),
+        sidebar_navigation: Default::default(),
+        sidebar_selection: Default::default(),
+        sidebar_inbox_scroll: gpui::ScrollHandle::new(),
+        sidebar_presentation: SidebarPresentation::default(),
+        sidebar_folder_show_all: HashSet::new(),
+        sidebar_folder_menu: None,
+        sidebar_menu_focus: cx.focus_handle(),
+        sidebar_search: None,
+        sidebar_project_picker: None,
+        sidebar_thread_menu: None,
+        sidebar_hovered_session: None,
+        sidebar_custom_snooze: None,
+        sidebar_thread_rename: None,
+        system_snapshot: system_detection::Snapshot::default(),
+        system_monitor_open: false,
+        sidebar_threads: HashMap::new(),
+        bots: Default::default(),
+        bot_form: None,
+        settled_visible_count: SIDEBAR_SETTLED_INITIAL_COUNT,
+        active_view: ActiveView::Workspace,
+        theme_preference: ThemePreference::System,
+        palette_scheme: PaletteScheme::default(),
+        agent_catalog: AgentCatalog::default(),
+        integration_panel_visible: false,
+        integration_feedback: SharedString::from(
+            "Setup is opt-in. Status becomes Reporting only after a live event arrives.",
+        ),
+        sidebar_width: SIDEBAR_WIDTH,
+        sidebar_resize_offset: None,
+        sidebar_resizing: false,
+        sidebar_resize_collapse: false,
+        tool_panel_chat_drag: None,
+        persistence_path: None,
+        save_generation: Arc::new(AtomicU64::new(0)),
+        workspace_save_task: None,
+        agent_preferences_generation: Arc::new(AtomicU64::new(0)),
+        agent_preferences_save_task: None,
+        scrollback_generation: Arc::new(AtomicU64::new(0)),
+        autosave_task: None,
+        pending_session_deletions: HashSet::new(),
+        workspace_cleared: false,
+        clear_data_running: false,
+        startup_loaded: true,
+        quit_subscription: None,
+        window_active: true,
+        status_primed: false,
+        pending_alerts: Vec::new(),
+        attention_seq: 0,
+        project_menu: None,
+        editor_picker_open: None,
+        project_script_form: None,
+        available_editors: Vec::new(),
+        renaming_project: None,
+        terminal_context_menu: None,
+        history_search: None,
+        image_viewer: None,
+        settings: settings::AppSettings::default(),
+        dirty: false,
+        last_window_bounds: None,
+        persistence_enabled: false,
+        settings_section: SettingsSection::default(),
+        settings_navigation_search: None,
+        shortcut_map: shortcuts::Keymap::new(&Default::default()),
+        shortcuts_ui: ShortcutsUi::default(),
+        acp_agents: crate::acp_agents::Discovery::default(),
+        acp_maintenance: Default::default(),
+        acp_account_usage: None,
+        acp_usage_pending: false,
+        voice_models: VoiceModelsUi::default(),
+        voice_dictation: VoiceDictationUi::default(),
+        acp_collapsed: [false; 2],
+        skills: SkillsUi::default(),
+        settings_focus: cx.focus_handle(),
+        browser_install: BrowserInstallState::NotInstalled,
+        update_state: updater::State::default(),
+        clear_data_confirm: false,
+        local_storage: LocalStorageUi::default(),
+    }
+}
+
+/// Open the app the way `main` does and return a context that can draw it.
+pub(crate) fn open_app(cx: &mut TestAppContext) -> (VisualTestContext, Entity<AppState>) {
+    load_provider_icons();
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        gpui_kit::component::theme::init(cx);
+        gpui_kit::component::GlobalState::init(cx);
+        let mode = gpui_component::ThemeMode::Dark;
+        let tokens = ThemeTokens::from_mode_with_scheme(mode, PaletteScheme::default());
+        theme::apply_component_theme(mode, tokens, None, cx);
+        load_embedded_fonts(cx);
+        sync_component_fonts(cx);
+    });
+
+    let state = cx.new(build_app_state);
+    let handle = cx
+        .update(|cx: &mut App| {
+            let bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    window_decorations: Some(WindowDecorations::Client),
+                    app_id: Some("mirrin".to_string()),
+                    icon: image::load_from_memory(APP_ICON_PNG)
+                        .ok()
+                        .map(|image| Arc::new(image.into_rgba8())),
+                    ..window_chrome::window_options()
+                },
+                |window, cx| {
+                    state.update(cx, |state, cx| {
+                        state.install_shortcuts(window, cx);
+                        state.ensure_sidebar_search(window, cx);
+                        state.observe_appearance(window, cx);
+                    });
+                    confirmation_prompt::install(state.downgrade(), cx);
+                    cx.new(|cx| Root::new(state.clone(), window, cx))
+                },
+            )
+        })
+        .expect("open window");
+
+    let cx = VisualTestContext::from_window(*handle.deref(), cx);
+    cx.run_until_parked();
+    (cx, state)
+}
+
+#[test]
+fn themed_welcome_artwork_fits_resized_windows() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.projects[0].sessions[0].kind = SessionKind::Agent;
+        s.palette_scheme = PaletteScheme::MidnightGarden;
+        s.theme_preference = ThemePreference::Dark;
+        s.settings.theme_colors =
+            theme::ThemeColors::complete_defaults(PaletteScheme::MidnightGarden);
+        s.projects[0].sessions[0].panes[0].chat.active = true;
+        s.apply_theme_preference(Some(window), cx);
+        cx.notify();
+    });
+    for (width, height) in [
+        (1672.0, 940.0),
+        (900.0, 650.0),
+        (600.0, 400.0),
+        (900.0, 1200.0),
+        (2400.0, 650.0),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.draw_frame().unwrap();
+        let artwork = cx
+            .debug_bounds("theme-ascii-glow")
+            .expect("ASCII background");
+        let composer = cx.debug_bounds("mirrin-input-bar").expect("welcome composer");
+        assert!(
+            cx.debug_bounds("focused-agent-info").is_none(),
+            "welcome screen hides project details"
+        );
+        assert!(artwork.size.height <= px(height + 4.0));
+        assert!(artwork.size.width <= px(width));
+        assert!(artwork.left() >= px(0.0));
+        assert!(
+            (artwork.right() - px(width)).abs() <= px(4.0),
+            "artwork fills the workspace width: {artwork:?}, window width {width}"
+        );
+        assert!(composer.left() >= px(0.0));
+        assert!(composer.right() <= px(width));
+        assert!(composer.bottom() <= px(height));
+        if let Some(dir) = std::env::var_os("MIRRIN_WELCOME_SCREENSHOT_DIR") {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.draw_frame().unwrap();
+            }
+            let path =
+                std::path::PathBuf::from(dir).join(format!("welcome-{width:.0}x{height:.0}.png"));
+            cx.update(|window, _| window.render_to_image().unwrap().save(path).unwrap());
+        }
+    }
+}
+
+#[test]
+fn gradient_ascii_colors_provider_and_model_dialog_inputs() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.palette_scheme = PaletteScheme::MidnightGarden;
+        s.theme_preference = ThemePreference::Dark;
+        s.settings.theme_colors =
+            theme::ThemeColors::complete_defaults(PaletteScheme::MidnightGarden);
+        s.settings
+            .theme_colors
+            .dark
+            .style
+            .insert("card.bg".into(), "#15385c".into());
+        s.apply_theme_preference(Some(window), cx);
+        s.open_agent_auth(1, AgentDialogPage::Auth, window, cx);
+        let auth = s.pane_mut(1).unwrap().chat.auth.as_mut().unwrap();
+        auth.methods_discovery = None;
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    let filter = cx.debug_bounds("agent-dialog-filter").unwrap();
+    let pixel = cx.update(|window, _| {
+        let image = window.render_to_image().unwrap();
+        let scale = window.scale_factor();
+        let x = (f32::from(filter.left() + px(5.0)) * scale) as u32;
+        let y = (f32::from(filter.center().y) * scale) as u32;
+        *image.get_pixel(x, y)
+    });
+    assert!(
+        pixel.0[..3]
+            .iter()
+            .zip([0x15, 0x38, 0x5c])
+            .all(|(actual, expected)| actual.abs_diff(expected) <= 1),
+        "the provider search should use the card background override: {pixel:?}"
+    );
+    cx.simulate_input("openai");
+    cx.draw_frame().unwrap();
+    state.read_with(&cx, |s, cx| {
+        let auth = s.pane_ref(1).unwrap().chat.auth.as_ref().unwrap();
+        assert_eq!(auth.filter.read(cx).value().as_str(), "openai");
+    });
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.set_agent_dialog_page(1, AgentDialogPage::Models, window, cx);
+    });
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("agent-model-filter").is_some());
+}
+
+#[test]
+fn theme_colors_reach_terminal_and_agent_input() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    for (scheme, preference, expected) in [
+        (PaletteScheme::MidnightGarden, ThemePreference::Dark, [0x06, 0x1b, 0x3c]),
+        (PaletteScheme::Mirrin, ThemePreference::Light, [0xef, 0xe5, 0xd8]),
+        (PaletteScheme::MidnightGarden, ThemePreference::Light, [0xef, 0xe5, 0xd8]),
+    ] {
+        cx.update_window_entity(&state, |s, window, cx| {
+            s.theme_preference = preference;
+            s.settings.theme_colors.light.style.extend([
+                ("editor.bar.bg".into(), "#efe5d8".into()),
+                ("pane.bg".into(), "#f6f0e8".into()),
+                ("text.primary".into(), "#3f352c".into()),
+            ]);
+            // Selecting a palette must not replace the appearance preference.
+            s.set_palette_scheme(scheme, Some(window), cx);
+            assert_eq!(s.theme_preference, preference);
+            let tokens = s.tokens(cx);
+            assert_eq!(cx.theme().editor_background(), tokens.pane_bg);
+            assert_eq!(cx.theme().foreground, tokens.text_primary);
+            let kit = gpui_kit::component::Theme::global(cx);
+            assert_eq!(kit.colors.foreground, tokens.text_primary);
+            assert_eq!(kit.colors.title_bar, tokens.titlebar_bg);
+        });
+        for agent in [false, true] {
+            cx.update_window_entity(&state, |s, _, cx| {
+                s.projects[0].sessions[0].panes[0].chat.active = agent;
+                cx.notify();
+            });
+            cx.draw_frame().unwrap();
+            let bar = cx.debug_bounds("mirrin-input-bar").expect("input bar");
+            let pixel = cx.update(|window, _| {
+                let image = window.render_to_image().unwrap();
+                let scale = window.scale_factor();
+                let x = (f32::from(bar.left() + px(18.0)) * scale) as u32;
+                let y = (f32::from(bar.bottom() - px(4.0)) * scale) as u32;
+                *image.get_pixel(x, y)
+            });
+            assert!(
+                pixel.0[..3].iter().zip(expected).all(|(actual, expected)| actual.abs_diff(expected) <= 1),
+                "{scheme:?}, {preference:?}, agent={agent}: expected {expected:?}, got {pixel:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn workspace_update_status_sits_left_of_the_right_panel_and_offers_restart_when_ready() {
+    use updater::{Ready, State, Transfer};
+
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, _, cx| {
+        s.projects[0].sessions[0].kind = SessionKind::Agent;
+        s.projects[0].sessions[0].panes[0].chat.active = true;
+        cx.notify();
+    });
+    let screenshots = std::env::var_os("MIRRIN_SETTINGS_SCREENSHOT_DIR").map(PathBuf::from);
+    for (update, selector, screenshot) in [
+        (State::Current, None, "update-before.png"),
+        (
+            State::Updating(Transfer::Downloading(Some(42))),
+            Some("titlebar-update-progress"),
+            "update-downloading.png",
+        ),
+        (
+            State::Updating(Transfer::Preparing),
+            Some("titlebar-update-progress"),
+            "update-preparing.png",
+        ),
+        (
+            State::Ready(Ready {
+                version: "99.0.0".parse().unwrap(),
+                path: PathBuf::new(),
+                #[cfg(unix)]
+                app_image: false,
+                #[cfg(windows)]
+                installer_files: None,
+            }),
+            Some("titlebar-update-restart"),
+            "update-ready.png",
+        ),
+    ] {
+        cx.update_window_entity(&state, |s, _, cx| {
+            s.update_state = update;
+            cx.notify();
+        });
+        for width in [1200.0, 400.0] {
+            cx.simulate_resize(size(px(width), px(640.0)));
+            cx.draw_frame().unwrap();
+            let panel = cx.debug_bounds("open-tool-panel").unwrap();
+            for name in ["titlebar-update-progress", "titlebar-update-restart"] {
+                let bounds = cx.debug_bounds(name);
+                assert_eq!(bounds.is_some(), selector == Some(name));
+                if let Some(bounds) = bounds {
+                    assert!(bounds.right() <= panel.left());
+                    assert!(bounds.left() >= px(0.0));
+                }
+            }
+            if width == 1200.0 && let Some(dir) = &screenshots {
+                cx.update(|window, _| {
+                    window.render_to_image().unwrap().save(dir.join(screenshot)).unwrap();
+                });
+            }
+        }
+    }
+
+    cx.simulate_resize(size(px(1200.0), px(640.0)));
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.projects[0].sessions[0].kind = SessionKind::Terminal;
+        s.projects[0].sessions[0].panes[0].chat.active = false;
+        s.update_state = State::Updating(Transfer::Downloading(Some(42)));
+        s.set_theme_preference(ThemePreference::Dark, Some(window), cx);
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("open-tool-panel").is_none());
+    assert!(cx.debug_bounds("titlebar-update-progress").is_some());
+    if let Some(dir) = &screenshots {
+        cx.update(|window, _| {
+            window.render_to_image().unwrap().save(dir.join("update-terminal-dark.png")).unwrap();
+        });
+    }
+}
+
+#[test]
+fn settings_navigation_isolates_pages_and_returns_to_workspace() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    let screenshot_dir = std::env::var_os("MIRRIN_SETTINGS_SCREENSHOT_DIR").map(PathBuf::from);
+    let screenshot = |cx: &mut VisualTestContext, name: &str| {
+        if let Some(dir) = &screenshot_dir {
+            let path = dir.join(name);
+            cx.update(|window, _| window.render_to_image().unwrap().save(path).unwrap());
+        }
+    };
+    cx.draw_frame().unwrap();
+    let settings = cx.debug_bounds("sidebar-settings-entry").unwrap();
+    cx.simulate_click(settings.center(), Modifiers::default());
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("sidebar").is_none());
+    assert!(cx.debug_bounds("theme-option-system").is_some());
+    assert!(cx.debug_bounds("Mirrin").is_none());
+    screenshot(&mut cx, "appearance.png");
+    if screenshot_dir.is_some() {
+        cx.simulate_resize(size(px(1920.0), px(780.0)));
+        cx.update_window_entity(&state, |s, window, cx| {
+            s.set_theme_preference(ThemePreference::Dark, Some(window), cx);
+        });
+        cx.draw_frame().unwrap();
+        screenshot(&mut cx, "appearance-wide-dark.png");
+        cx.simulate_resize(size(px(1200.0), px(780.0)));
+        cx.update_window_entity(&state, |s, window, cx| {
+            s.set_theme_preference(ThemePreference::System, Some(window), cx);
+        });
+        cx.draw_frame().unwrap();
+    }
+    for width in [1200.0, 400.0] {
+        cx.simulate_resize(size(px(width), px(640.0)));
+        cx.draw_frame().unwrap();
+        let search = cx.debug_bounds("settings-nav-search").unwrap();
+        cx.simulate_click(search.center(), Modifiers::none());
+        cx.simulate_input("no such page");
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("settings-nav-no-results").is_some());
+        assert!(cx.debug_bounds("settings-nav-appearance").is_none());
+        cx.simulate_keystrokes("escape");
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("settings-nav-no-results").is_none());
+        assert!(cx.debug_bounds("settings-nav-appearance").is_some());
+
+        cx.simulate_input("ARCHIVED thr");
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("settings-nav-archive").is_some());
+        assert!(cx.debug_bounds("settings-nav-restore").is_none());
+        cx.simulate_keystrokes("enter");
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("archived-threads").is_some());
+        assert!(cx.debug_bounds("settings-nav-restore").is_some());
+    }
+    cx.simulate_resize(size(px(900.0), px(340.0)));
+    cx.draw_frame().unwrap();
+    let search = cx.debug_bounds("settings-nav-search").unwrap();
+    let browser = cx.debug_bounds("settings-nav-browser").unwrap();
+    let position = cx.debug_bounds("settings-nav-appearance").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-400.0))),
+        ..Default::default()
+    });
+    cx.draw_frame().unwrap();
+    assert_eq!(cx.debug_bounds("settings-nav-search").unwrap(), search);
+    let scrolled = cx.debug_bounds("settings-nav-browser").unwrap();
+    assert!(scrolled.top() < browser.top() && scrolled.bottom() <= px(340.0));
+    cx.simulate_resize(size(px(1200.0), px(780.0)));
+    cx.draw_frame().unwrap();
+
+    let updates = cx.debug_bounds("settings-nav-updates").unwrap();
+    cx.simulate_click(updates.center(), Modifiers::default());
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("mirrin-update-action").is_some());
+    screenshot(&mut cx, "updates.png");
+    for (update, actionable) in [
+        (updater::State::Updating(updater::Transfer::Preparing), false),
+        (
+            updater::State::Failed("Could not reach GitHub. Check your connection and retry.".into()),
+            true,
+        ),
+    ] {
+        cx.update_window_entity(&state, |s, _, cx| {
+            s.update_state = update;
+            cx.notify();
+        });
+        cx.draw_frame().unwrap();
+        assert_eq!(cx.debug_bounds("mirrin-update-action").is_some(), actionable);
+        assert!(cx.debug_bounds("mirrin-release-notes").is_some());
+    }
+    if screenshot_dir.is_some() {
+        cx.simulate_resize(size(px(400.0), px(640.0)));
+        cx.draw_frame().unwrap();
+        screenshot(&mut cx, "updates-compact.png");
+        cx.simulate_resize(size(px(1200.0), px(780.0)));
+        cx.draw_frame().unwrap();
+    }
+
+    for (section, visible, hidden) in [
+        ("settings-nav-restore", "restore-sessions", "archived-threads"),
+        ("settings-nav-archive", "archived-threads", "restore-sessions"),
+        ("settings-nav-storage", "local-storage-usage", "archived-threads"),
+    ] {
+        let link = cx.debug_bounds(section).unwrap();
+        cx.simulate_click(link.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds(visible).is_some(), "missing {visible}");
+        assert!(cx.debug_bounds(hidden).is_none(), "unexpected {hidden}");
+    }
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(1200.0), px(1000.0)));
+    let storage = tempfile::tempdir().unwrap();
+    let logs = storage.path().join("logs");
+    let sessions = storage.path().join("sessions");
+    let conversations = storage.path().join("conversations");
+    for dir in [&logs, &sessions, &conversations] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let selected_log = logs.join("previous-run.log");
+    let kept_log = logs.join("current-run.log");
+    std::fs::write(&selected_log, [0; 4096]).unwrap();
+    std::fs::write(&kept_log, [0; 1024]).unwrap();
+    std::fs::write(sessions.join("p-1.txt"), [0; 8192]).unwrap();
+    std::fs::write(conversations.join("p-1.jsonl"), [0; 2048]).unwrap();
+    use crate::local_storage::{Category, Report};
+    let report = Report::scan_roots([storage.path(); 4], &[
+        (logs, Category::Logs),
+        (sessions, Category::Scrollback),
+        (conversations, Category::AgentHistory),
+    ]);
+    cx.update_window_entity(&state, |s, _, cx| {
+        s.local_storage.report = Some(report);
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("storage-chart").is_some());
+    let clear = cx.debug_bounds("clear-saved-data").unwrap();
+    cx.simulate_click(clear.center(), Modifiers::default());
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("confirm-clear-saved-data").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("confirm-clear-saved-data").is_none());
+    assert!(cx.debug_bounds("clear-saved-data").is_some());
+
+    let log_files = cx.debug_bounds("storage-files-Logs").unwrap();
+    cx.simulate_click(log_files.center(), Modifiers::default());
+    cx.draw_frame().unwrap();
+    screenshot(&mut cx, "local-storage.png");
+    let remove = cx.debug_bounds("storage-remove-0").unwrap();
+    cx.simulate_click(remove.center(), Modifiers::default());
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("confirm-storage-remove").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("confirm-storage-remove").is_none());
+    assert!(selected_log.exists());
+    cx.simulate_click(remove.center(), Modifiers::default());
+    cx.draw_frame().unwrap();
+    let confirm = cx.debug_bounds("confirm-storage-remove").unwrap();
+    cx.simulate_click(confirm.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("confirm-storage-remove").is_none());
+    assert!(!selected_log.exists());
+    assert_eq!(std::fs::metadata(kept_log).unwrap().len(), 1024);
+
+    if screenshot_dir.is_some() {
+        cx.update_window_entity(&state, |s, window, cx| {
+            use crate::acp_agents::{AGENTS, Discovery};
+            s.settings_section = SettingsSection::Acp;
+            s.settings.acp_agents_enabled = true;
+            let mut installed = std::array::from_fn(|_| None);
+            for (id, path, count) in [
+                ("acp-opencode", "/home/demo/.opencode/bin/opencode", 12),
+                ("acp-antigravity", "/home/demo/.local/bin/agy", 8),
+                ("acp-pi", "/usr/bin/pi", 41),
+            ] {
+                let index = AGENTS.iter().position(|agent| agent.id == id).unwrap();
+                installed[index] = Some(PathBuf::from(path));
+                let models = (0..count).map(|index| crate::acp_session::Model {
+                    id: format!("model-{index}"),
+                    name: format!("Model {index}"),
+                }).collect();
+                s.agent_catalog.apply_acp_probe(index, Some(Ok(crate::acp_session::Probe {
+                    models,
+                    current: None,
+                    effort: Default::default(),
+                })));
+            }
+            s.acp_agents = Discovery::Ready(Box::new(installed));
+            s.set_theme_preference(ThemePreference::Dark, Some(window), cx);
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.draw_frame().unwrap();
+        }
+        screenshot(&mut cx, "acp-agents-dark.png");
+        cx.simulate_resize(size(px(420.0), px(720.0)));
+        cx.update_window_entity(&state, |s, window, cx| {
+            s.set_theme_preference(ThemePreference::Light, Some(window), cx);
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.draw_frame().unwrap();
+        }
+        screenshot(&mut cx, "acp-agents-compact-light.png");
+        cx.simulate_resize(size(px(1200.0), px(780.0)));
+        cx.draw_frame().unwrap();
+    }
+
+    let back = cx.debug_bounds("settings-close-btn").unwrap();
+    cx.simulate_click(back.center(), Modifiers::default());
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("settings-navigation").is_none());
+    assert!(cx.debug_bounds("sidebar").is_some());
+    state.read_with(&cx, |s, _| {
+        assert_eq!(s.active_view, ActiveView::Workspace);
+        assert_eq!(s.focused_pane_id, Some(1));
+    });
+}
+
+#[test]
+fn acp_settings_grid_collapses_groups_and_routes_row_actions() {
+    use crate::acp_agents::{AGENTS, Discovery};
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    let index = |id: &str| AGENTS.iter().position(|agent| agent.id == id).unwrap();
+    let (opencode, antigravity, codex, claude) = (index("acp-opencode"), index("acp-antigravity"), index("acp-codex"), index("acp-claude"));
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.open_settings(window, cx);
+        s.settings_section = SettingsSection::Acp;
+        s.settings.acp_agents_enabled = true;
+        let mut installed = std::array::from_fn(|_| None);
+        installed[opencode] = Some(PathBuf::from("/home/demo/.opencode/bin/opencode"));
+        installed[antigravity] = Some(PathBuf::from("/home/demo/.local/bin/agy"));
+        s.agent_catalog.apply_acp_probe(opencode, Some(Ok(crate::acp_session::Probe {
+            models: vec![crate::acp_session::Model { id: "model-0".into(), name: "Model 0".into() }],
+            current: None,
+            effort: Default::default(),
+        })));
+        s.agent_catalog.apply_acp_probe(antigravity, Some(Err("Sign-in required. Open Settings → ACP Agents to sign in.".into())));
+        s.acp_agents = Discovery::Ready(Box::new(installed));
+        cx.notify();
+    });
+    let name = |prefix: &str, index: usize| -> &'static str { Box::leak(format!("{prefix}-{index}").into_boxed_str()) };
+    let agent = |cx: &mut VisualTestContext, index: usize| cx.debug_bounds(name("acp-agent", index));
+    cx.draw_frame().unwrap();
+    let (first, second, third, fourth) = (
+        agent(&mut cx, opencode).unwrap(),
+        agent(&mut cx, antigravity).unwrap(),
+        agent(&mut cx, codex).unwrap(),
+        agent(&mut cx, claude).unwrap(),
+    );
+    assert!(first.right() < second.left() && first.top() == second.top(), "installed agents fill a row left to right");
+    assert!(third.top() > second.bottom(), "available agents start below the installed group");
+    assert!(third.right() < fourth.left() && third.top() == fourth.top(), "available agents fill a row left to right");
+    assert!(cx.debug_bounds(name("acp-manage", opencode)).is_some());
+    assert!(cx.debug_bounds(name("acp-connect", antigravity)).is_some(), "sign-in is the primary action");
+    assert!(cx.debug_bounds(name("acp-manage", antigravity)).is_none());
+    assert!(cx.debug_bounds(name("acp-connect", claude)).is_some());
+
+    cx.simulate_resize(size(px(420.0), px(720.0)));
+    cx.draw_frame().unwrap();
+    assert!(agent(&mut cx, claude).unwrap().top() > agent(&mut cx, opencode).unwrap().bottom(), "narrow windows stack every agent");
+    cx.simulate_resize(size(px(1200.0), px(780.0)));
+    cx.draw_frame().unwrap();
+
+    for (group, hidden) in [(0, opencode), (1, claude)] {
+        let header = cx.debug_bounds(name("acp-group", group)).unwrap();
+        cx.simulate_click(header.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        assert!(agent(&mut cx, hidden).is_none(), "group {group} should collapse");
+        cx.simulate_click(header.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        assert!(agent(&mut cx, hidden).is_some(), "group {group} should expand again");
+    }
+
+    let toggle = cx.debug_bounds("toggle-acp-agents").unwrap();
+    cx.simulate_click(toggle.center(), Modifiers::default());
+    cx.draw_frame().unwrap();
+    state.read_with(&cx, |s, _| assert!(!s.settings.acp_agents_enabled));
+
+    let manage = cx.debug_bounds(name("acp-manage", opencode)).unwrap();
+    cx.simulate_click(manage.center(), Modifiers::default());
+    cx.draw_frame().unwrap();
+    cx.simulate_keystrokes("escape");
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("settings-navigation").is_some(), "escape dismisses the row menu, not Settings");
+    cx.simulate_keystrokes("escape");
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("settings-navigation").is_none(), "escape still closes Settings once the menu is gone");
+}
+
+#[test]
+fn voice_settings_pairs_models_searches_and_routes_tabs() {
+    use crate::speech_models::CATALOG;
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.open_settings(window, cx);
+        s.settings_section = SettingsSection::Voice;
+        s.enter_voice_settings(window, cx);
+    });
+    cx.run_until_parked();
+    cx.update_window_entity(&state, |s, _, cx| {
+        s.voice_models.installed = Some(vec![false; CATALOG.len()]);
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    let (first, second, third) = (
+        cx.debug_bounds("voice-model-0").unwrap(),
+        cx.debug_bounds("voice-model-1").unwrap(),
+        cx.debug_bounds("voice-model-2").unwrap(),
+    );
+    assert!(first.right() < second.left() && first.top() == second.top(), "models fill a row two at a time");
+    assert!(third.top() > second.bottom(), "the third model starts the next row");
+
+    let whisper = CATALOG.iter().position(|model| model.name == "Whisper Medium").unwrap();
+    let card = |index: usize| -> &'static str { Box::leak(format!("voice-model-{index}").into_boxed_str()) };
+    let search = |cx: &mut VisualTestContext, value: &str| {
+        cx.update_window_entity(&state, |s, window, cx| {
+            let (input, _) = s.voice_models.search.as_ref().expect("search input");
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        });
+        cx.draw_frame().unwrap();
+    };
+    search(&mut cx, "WHISPER");
+    assert!(cx.debug_bounds(card(0)).is_none(), "search hides non-matching models");
+    assert!(cx.debug_bounds(card(whisper)).is_some(), "search ignores case");
+    search(&mut cx, "VoxNexus");
+    assert!(cx.debug_bounds("voice-models-empty").is_some());
+    assert!(cx.debug_bounds(card(whisper)).is_none());
+    search(&mut cx, "");
+    assert!(cx.debug_bounds(card(0)).is_some());
+    assert!(cx.debug_bounds("voice-models-empty").is_none());
+
+    cx.simulate_resize(size(px(420.0), px(780.0)));
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds(card(1)).unwrap().top() > cx.debug_bounds(card(0)).unwrap().bottom(), "narrow windows stack every model");
+    cx.simulate_resize(size(px(1200.0), px(780.0)));
+    cx.draw_frame().unwrap();
+
+    if crate::voice_dictation::supported_platform() {
+        let cleanup = cx.debug_bounds("voice-tab-Cleanup").unwrap();
+        cx.simulate_click(cleanup.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("voice-cleanup").is_some());
+        assert!(cx.debug_bounds(card(0)).is_none(), "cleanup hides the model grid");
+        assert!(cx.debug_bounds("manage-local-cleanup").is_some());
+        let mode = cx.debug_bounds("dictation-cleanup-model").unwrap();
+        cx.simulate_click(mode.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        cx.simulate_keystrokes("down down enter");
+        cx.draw_frame().unwrap();
+        state.read_with(&cx, |s, _| assert!(!s.saved_settings().dictation_clean));
+        let mode = cx.debug_bounds("dictation-cleanup-model").unwrap();
+        cx.simulate_click(mode.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        cx.simulate_keystrokes("down enter");
+        cx.draw_frame().unwrap();
+        state.read_with(&cx, |s, _| assert!(s.saved_settings().dictation_clean));
+
+        cx.update_window_entity(&state, |s, _, cx| {
+            s.voice_models.input_scan = Some(cx.spawn(async |_, _| std::future::pending().await));
+        });
+        let devices = cx.debug_bounds("voice-tab-Input Device").unwrap();
+        cx.simulate_click(devices.center(), Modifiers::default());
+        cx.update_window_entity(&state, |s, _, cx| {
+            s.voice_models.inputs = Some(Ok(vec![crate::voice_input::InputDevice {
+                id: "test-usb".into(),
+                name: "USB Microphone".into(),
+            }]));
+            cx.notify();
+        });
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("voice-input-devices").is_some());
+        assert!(cx.debug_bounds("voice-cleanup").is_none());
+        let device = cx.debug_bounds("voice-input-device-test-usb").unwrap();
+        cx.simulate_click(device.center(), Modifiers::default());
+        state.read_with(&cx, |s, _| {
+            assert_eq!(s.saved_settings().voice_input_device.as_deref(), Some("test-usb"));
+        });
+        cx.update_window_entity(&state, |s, _, cx| {
+            s.voice_models.inputs = Some(Ok(Vec::new()));
+            cx.notify();
+        });
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("voice-input-device-test-usb").is_none());
+        assert!(cx.debug_bounds("voice-input-status").is_some());
+        state.read_with(&cx, |s, _| {
+            assert_eq!(s.settings.voice_input_device.as_deref(), Some("test-usb"));
+        });
+        let system = cx.debug_bounds("voice-input-default").unwrap();
+        cx.simulate_click(system.center(), Modifiers::default());
+        state.read_with(&cx, |s, _| assert!(s.saved_settings().voice_input_device.is_none()));
+
+        let desktop = cx.debug_bounds("voice-tab-Desktop").unwrap();
+        cx.simulate_click(desktop.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("desktop-dictation-settings").is_some());
+        assert!(cx.debug_bounds("voice-input-devices").is_none());
+        if !cfg!(target_os = "macos") {
+            for (selector, terminal) in [("desktop-paste-terminal", true), ("desktop-paste-standard", false)] {
+                let control = cx.debug_bounds(selector).unwrap();
+                cx.simulate_click(control.center(), Modifiers::default());
+                state.read_with(&cx, |s, _| assert_eq!(s.saved_settings().desktop_dictation_terminal_paste, terminal));
+                cx.draw_frame().unwrap();
+            }
+        }
+        let record = cx.debug_bounds("record-desktop-dictation-shortcut").unwrap();
+        cx.simulate_click(record.center(), Modifiers::default());
+        cx.simulate_keystrokes("d");
+        state.read_with(&cx, |s, _| {
+            assert!(matches!(s.voice_dictation.desktop.shortcut_capture,
+                Some(DesktopShortcutCapture::Waiting(Some(_)))));
+            assert!(s.settings.desktop_dictation_shortcut.is_none());
+        });
+        cx.simulate_keystrokes("ctrl-alt-d");
+        state.read_with(&cx, |s, _| {
+            assert!(matches!(&s.voice_dictation.desktop.shortcut_capture,
+                Some(DesktopShortcutCapture::Ready(key)) if key == "Ctrl+Alt+D"));
+            assert!(s.settings.desktop_dictation_shortcut.is_none(), "capture does not save before confirmation");
+        });
+        let screenshots = std::env::var_os("MIRRIN_DICTATION_SCREENSHOT_DIR").map(PathBuf::from);
+        if let Some(dir) = &screenshots {
+            cx.draw_frame().unwrap();
+            cx.update(|window, _| window.render_to_image().unwrap().save(dir.join("voice-desktop.png")).unwrap());
+        }
+        cx.simulate_keystrokes("escape");
+        state.read_with(&cx, |s, _| assert!(s.voice_dictation.desktop.shortcut_capture.is_none()));
+        cx.simulate_click(record.center(), Modifiers::default());
+
+        let hud = cx.update_window_entity(&state, |_, _, cx| {
+            let options = desktop_dictation_window_options(cx, false);
+            assert!(options.show);
+            assert!(!options.focus, "the pill must leave the target field focused");
+            assert!(!options.is_resizable);
+            cx.open_window(options, |_, cx| {
+                let waveform = cx.new(|_| DesktopDotScope::default());
+                cx.new(|_| DesktopDictationPill {
+                    waveform: Some(waveform),
+                    notice: None,
+                    copy: None,
+                    abort: None,
+                })
+            }).unwrap()
+        });
+        let waveform = hud.update(&mut cx, |pill, window, _| {
+            assert_eq!(window.viewport_size(), size(px(132.0), px(46.0)));
+            assert!(pill.notice.is_none());
+            pill.waveform.clone().unwrap()
+        }).unwrap();
+        let mut hud_cx = VisualTestContext::from_window(*hud, &app);
+        let mut quiet_frame = None;
+        for (stage, speaking, file) in [
+            (desktop_scope::Stage::Recording, false, "dictation-quiet.png"),
+            (desktop_scope::Stage::Recording, true, "dictation-recording.png"),
+            (desktop_scope::Stage::Processing, false, "dictation-processing.png"),
+        ] {
+            hud_cx.update_window_entity(&waveform, |hud, _, cx| {
+                hud.meter([1500; crate::voice_dictation::METER_BINS], speaking, cx);
+                if stage == desktop_scope::Stage::Processing {
+                    hud.begin_processing(cx);
+                }
+                assert_eq!(hud.stage, stage);
+                let now = DotInstant::now();
+                let (loudness, _) = hud.speech.advance(now, 0.042, false);
+                for _ in 0..40 {
+                    hud.scope.advance(1.0 / 60.0, desktop_scope::Frame {
+                        stage,
+                        loudness,
+                        visible: true,
+                        reduce_motion: false,
+                    });
+                }
+                cx.notify();
+            });
+            hud_cx.draw_frame().unwrap();
+            let frame = hud_cx.update(|window, _| window.render_to_image().unwrap());
+            if let Some(dir) = &screenshots {
+                frame.save(dir.join(file)).unwrap();
+            }
+            if speaking {
+                assert!(quiet_frame.as_ref().is_some_and(|quiet| quiet != &frame));
+            } else if stage == desktop_scope::Stage::Recording {
+                quiet_frame = Some(frame);
+            }
+        }
+        hud_cx.update(|window, _| window.remove_window());
+
+        let notice = cx.update_window_entity(&state, |s, _, cx| {
+            s.desktop_dictation_notice(DesktopNotice::NoSpeech, None, cx);
+            s.voice_dictation.desktop.notice.unwrap()
+        });
+        let mut notice_cx = VisualTestContext::from_window(*notice, &app);
+        notice_cx.draw_frame().unwrap();
+        notice_cx.update(|window, _| {
+            assert_eq!(window.viewport_size(), size(px(132.0), px(46.0)));
+            if let Some(dir) = &screenshots {
+                window.render_to_image().unwrap().save(dir.join("dictation-no-speech.png")).unwrap();
+            }
+        });
+
+        let models = cx.debug_bounds("voice-tab-Models").unwrap();
+        cx.simulate_click(models.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds(card(0)).is_some());
+        assert!(cx.debug_bounds("voice-input-devices").is_none());
+        assert!(cx.debug_bounds("voice-cleanup").is_none());
+        state.read_with(&cx, |s, _| assert!(s.voice_dictation.desktop.shortcut_capture.is_none()));
+    } else {
+        assert!(cx.debug_bounds("voice-tabs").is_none(), "platforms without dictation hide the cleanup tab");
+    }
+}
+
+#[test]
+fn theme_picker_keeps_all_palettes_reachable_at_narrow_width() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.open_settings(window, cx);
+        s.settings_section = SettingsSection::Themes;
+    });
+    for (width, columns) in [(1200.0, 3), (500.0, 2)] {
+        cx.simulate_resize(size(px(width), px(1000.0)));
+        cx.draw_frame().unwrap();
+        let bounds: Vec<_> = PaletteScheme::ALL
+            .iter()
+            .map(|scheme| cx.debug_bounds(scheme.label()).unwrap())
+            .collect();
+        for row in bounds.chunks(columns) {
+            assert!(row.windows(2).all(|pair| pair[0].right() < pair[1].left()));
+        }
+        assert!(bounds[0].bottom() < bounds[columns].top());
+        assert!(bounds.iter().all(|card| card.right() <= px(width)));
+        if let Some(path) = std::env::var_os("MIRRIN_THEMES_SCREENSHOT") {
+            let path = PathBuf::from(path);
+            let path = if columns == 3 { path } else { path.with_file_name("settings-compact.png") };
+            cx.update(|window, _| window.render_to_image().unwrap().save(path).unwrap());
+        }
+        if columns == 3 {
+            let matrix = cx.debug_bounds("Matrix").unwrap();
+            cx.simulate_click(matrix.center(), Modifiers::default());
+            cx.draw_frame().unwrap();
+            state.read_with(&cx, |s, cx| {
+                let tokens = s.tokens(cx);
+                assert_eq!(s.saved_settings().palette_scheme, PaletteScheme::Matrix);
+                assert_eq!(
+                    terminal::hsla_to_rgb(s.palette.background()),
+                    terminal::hsla_to_rgb(tokens.pane_bg),
+                );
+                assert_eq!(gpui_component::Theme::global(cx).colors.foreground, tokens.text_primary);
+            });
+        }
+    }
+}
+
+#[test]
+fn model_picker_opens_above_trigger_and_sets_reasoning() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    for agent_layout in [true, false] {
+        cx.update_window_entity(&state, |s, _, cx| {
+            s.theme_preference = ThemePreference::Dark;
+            s.projects[0].sessions[0].kind = if agent_layout {
+                SessionKind::Agent
+            } else {
+                SessionKind::Terminal
+            };
+            let chat = &mut s.projects[0].sessions[0].panes[0].chat;
+            chat.active = true;
+            chat.selected_model = Some(agent_auth::AgentModel {
+                provider: "google-antigravity".into(),
+                id: "gemini-3.8-flash".into(),
+                backend: agent_auth::ModelBackend::Mirrin,
+            });
+            s.apply_theme_preference(None, cx);
+            cx.notify();
+        });
+        cx.draw_frame().unwrap();
+        let trigger = cx.debug_bounds("select-agent-model-pill").unwrap();
+        cx.simulate_click(trigger.center(), Modifiers::default());
+        cx.update_window_entity(&state, |s, _, cx| {
+            s.agent_catalog.data.providers = vec![agent_auth::Provider {
+                name: None,
+                custom: false,
+                id: "google-antigravity".into(),
+                ready: true,
+                source: None,
+            }];
+            s.agent_catalog.data.models = vec![
+                s.projects[0].sessions[0].panes[0]
+                    .chat
+                    .selected_model
+                    .clone()
+                    .unwrap(),
+            ];
+            cx.notify();
+        });
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("model-effort-slider").is_some());
+        assert!(cx.debug_bounds("model-shortcut-0").is_some());
+        let picker = cx.debug_bounds("agent-model-panel").unwrap();
+        assert!((trigger.top() - picker.bottom() - px(4.0)).abs() < px(1.0));
+        let open_trigger = cx.debug_bounds("select-agent-model-pill").unwrap();
+        assert!((picker.left() - open_trigger.left().min(px(896.0))).abs() < px(1.0));
+        let medium = cx.debug_bounds("model-reasoning-medium").unwrap();
+        let slider = cx.debug_bounds("model-effort-slider").unwrap();
+        cx.simulate_click(medium.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        assert_eq!(cx.debug_bounds("select-agent-model-pill"), Some(open_trigger));
+        assert_eq!(cx.debug_bounds("agent-model-panel"), Some(picker));
+        assert_eq!(cx.debug_bounds("model-effort-slider"), Some(slider));
+        state.read_with(&cx, |s, _| {
+            assert_eq!(
+                s.projects[0].sessions[0].panes[0]
+                    .chat
+                    .effective_thinking_level(),
+                "medium"
+            );
+        });
+        if agent_layout && let Some(path) = std::env::var_os("MIRRIN_MODEL_PICKER_SCREENSHOT") {
+            cx.update(|window, _| window.render_to_image().unwrap().save(path).unwrap());
+        }
+        let shelf = cx.debug_bounds("sidebar-shelf");
+        let low = cx.debug_bounds("model-reasoning-low").unwrap().center();
+        let outside = point(low.x, slider.bottom() + px(24.0));
+        cx.simulate_mouse_down(medium.center(), gpui::MouseButton::Left, Modifiers::none());
+        for position in [low, outside] {
+            cx.simulate_mouse_move(position, Some(gpui::MouseButton::Left), Modifiers::none());
+            cx.draw_frame().unwrap();
+        }
+        if agent_layout && let Some(path) = std::env::var_os("MIRRIN_MODEL_PICKER_SCREENSHOT") {
+            let path = PathBuf::from(path).with_file_name("effort-drag.png");
+            cx.update(|window, _| window.render_to_image().unwrap().save(path).unwrap());
+        }
+        assert!(!cx.update(|_, cx| cx.has_active_drag()));
+        assert_eq!(cx.debug_bounds("sidebar-shelf"), shelf);
+        assert_eq!(cx.debug_bounds("model-effort-slider"), Some(slider));
+        assert_eq!(
+            state.read_with(&cx, |s, _| s.projects[0].sessions[0].panes[0].chat.effective_thinking_level()),
+            "low"
+        );
+        cx.simulate_mouse_up(outside, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(medium.center(), None, Modifiers::none());
+        let reset = cx.debug_bounds("model-effort-reset").unwrap();
+        cx.simulate_click(reset.center(), Modifiers::default());
+        state.read_with(&cx, |s, _| {
+            assert_eq!(
+                s.projects[0].sessions[0].panes[0]
+                    .chat
+                    .effective_thinking_level(),
+                "high"
+            );
+        });
+        cx.simulate_click(open_trigger.center(), Modifiers::default());
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("agent-model-panel").is_none());
+    }
+    cx.simulate_resize(size(px(520.0), px(405.0)));
+    cx.simulate_scale_factor_change(1.0);
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.theme_preference = ThemePreference::Light;
+        s.apply_theme_preference(Some(window), cx);
+    });
+    cx.draw_frame().unwrap();
+    let trigger = cx.debug_bounds("select-agent-model-pill").unwrap();
+    cx.simulate_click(trigger.center(), Modifiers::default());
+    cx.update_window_entity(&state, |s, _, cx| {
+        let selected = s.projects[0].sessions[0].panes[0]
+            .chat
+            .selected_model
+            .clone()
+            .unwrap();
+        s.agent_catalog.data.providers = vec![agent_auth::Provider {
+            name: None,
+            custom: false,
+            id: selected.provider.clone(),
+            ready: true,
+            source: None,
+        }];
+        s.agent_catalog.data.models = (1..=12)
+            .map(|index| agent_auth::AgentModel {
+                id: format!("Example model {index:02}"),
+                ..selected.clone()
+            })
+            .collect();
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    let picker = cx.debug_bounds("agent-model-panel").unwrap();
+    assert!(picker.left() >= px(8.0) && picker.right() <= px(512.0));
+    assert!(picker.top() >= px(8.0) && picker.bottom() <= px(397.0));
+    let row = cx.debug_bounds("agent-model-0").unwrap();
+    let manage = cx.debug_bounds("agent-more-providers").unwrap();
+    assert!(manage.bottom() < row.top());
+    if let Some(path) = std::env::var_os("MIRRIN_MODEL_PICKER_SCREENSHOT") {
+        let path = PathBuf::from(path).with_file_name("mirrin-picker-light-narrow.png");
+        cx.update(|window, _| window.render_to_image().unwrap().save(path).unwrap());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn titlebar_close_responds_at_the_edge_of_the_button() {
+    let mut app = TestAppContext::new();
+    let (mut cx, _) = open_app(&mut app);
+    let window = cx.update(|window, _| window.window_handle());
+    cx.simulate_window_decorations_change(
+        window,
+        gpui::Decorations::Client {
+            tiling: Default::default(),
+        },
+    );
+    cx.draw_frame().unwrap();
+    let close = cx.debug_bounds("close").expect("client close button");
+    cx.simulate_click(
+        point(close.left() + px(3.0), close.center().y),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    app.update(|cx| assert!(cx.windows().is_empty()));
+}
+
+#[test]
+fn conversation_header_switcher_activates_a_session() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("conversation-session-switcher").is_none());
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.projects[0].sessions[0].kind = SessionKind::Agent;
+        let pane = &mut s.projects[0].sessions[0].panes[0];
+        pane.chat.active = true;
+        pane.one_mode = true;
+        pane.chat.set_prompt_title("First chat".into());
+        s.create_project_session(0, SessionKind::Agent, window, cx);
+        assert_eq!(s.projects[0].active_session_idx, 1);
+    });
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("conversation-session-switcher").is_none());
+    cx.update_window_entity(&state, |s, _, cx| {
+        let pane_id = s.one_mode_pane(s.active_session().unwrap()).unwrap().id;
+        s.pane_mut(pane_id).unwrap().chat.set_prompt_title("Second chat".into());
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    let header = cx.debug_bounds("agent-conversation-header").unwrap();
+    let switcher = cx.debug_bounds("conversation-session-switcher").unwrap();
+    let info = cx.debug_bounds("focused-agent-info-toggle").unwrap();
+    assert!(header.contains(&switcher.center()) && header.contains(&info.center()));
+    cx.simulate_click(switcher.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    let first = cx.debug_bounds("conversation-session-1").unwrap();
+    cx.simulate_click(first.center(), Modifiers::none());
+    assert_eq!(
+        state.read_with(&cx, |s, _| s.projects[0].active_session_idx),
+        0
+    );
+    cx.draw_frame().unwrap();
+    let switcher = cx.debug_bounds("conversation-session-switcher").unwrap();
+    cx.simulate_click(switcher.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(
+        state.read_with(&cx, |s, _| s.projects[0].active_session_idx),
+        1
+    );
+    cx.draw_frame().unwrap();
+    let actions = cx.debug_bounds("conversation-actions").unwrap();
+    cx.simulate_click(actions.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    let rename = cx.debug_bounds("conversation-action-rename").unwrap();
+    cx.simulate_click(rename.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    cx.simulate_input("Greeting");
+    cx.simulate_keystrokes("enter");
+    state.read_with(&cx, |s, _| {
+        let session = &s.projects[0].sessions[1];
+        assert_eq!(s.conversation_header_title(session).as_str(), "Greeting");
+        assert!(s.sidebar_thread_rename.is_none());
+    });
+
+    if let Some(dir) = std::env::var_os("MIRRIN_CONVERSATION_HEADER_SCREENSHOT_DIR").map(PathBuf::from) {
+        for (theme, name) in [(ThemePreference::Dark, "conversation-header-dark.png"), (ThemePreference::Light, "conversation-header-light.png")] {
+            cx.update_window_entity(&state, |s, window, cx| {
+                s.set_theme_preference(theme, Some(window), cx);
+            });
+            cx.draw_frame().unwrap();
+            let actions = cx.debug_bounds("conversation-actions").unwrap();
+            cx.simulate_click(actions.center(), Modifiers::none());
+            cx.draw_frame().unwrap();
+            cx.update(|window, _| window.render_to_image().unwrap().save(dir.join(name)).unwrap());
+            cx.simulate_keystrokes("escape");
+        }
+    }
+}
+
+#[test]
+fn focused_environment_panel_opens_on_narrow_windows() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, _, cx| {
+        s.projects[0].sessions[0].kind = SessionKind::Agent;
+        s.available_editors = vec![("Zed".into(), PathBuf::from("zed"))];
+        s.projects[0].sessions[0].panes[0].chat.active = true;
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    assert!(
+        cx.debug_bounds("focused-agent-info").is_none(),
+        "the welcome screen hides project details"
+    );
+    cx.update_window_entity(&state, |s, _, cx| {
+        let messages = s.projects[0].sessions[0].panes[0].chat.visible_messages_mut();
+        messages.push(Arc::new(ChatMessage::new(ChatRole::User, "Hello".into())));
+        push_chat_event(messages, agent_bridge::AgentEvent::Subagents {
+            tool_id: "workers".into(),
+            workers: [ ("Scanning", "running"), ("Reviewed", "completed") ]
+                .into_iter()
+                .map(|(id, status)| subagent_chat::Worker {
+                    id: id.into(),
+                    title: id.into(),
+                    status: status.into(),
+                    transcript: None,
+                    result: None,
+                })
+                .collect(),
+        });
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    let toggle = cx
+        .debug_bounds("focused-agent-info-toggle")
+        .expect("compact environment button");
+    assert!(cx.debug_bounds("agent-changes").is_none());
+    assert!(cx.debug_bounds("agent-info-toggle").is_none());
+    cx.simulate_click(toggle.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    let changes = cx.debug_bounds("agent-changes").unwrap();
+    let agents = cx.debug_bounds("active-agents").unwrap();
+    assert!(agents.top() > changes.bottom());
+    let worker = cx.debug_bounds("active-agent-Scanning").unwrap();
+    let avatar = cx.debug_bounds("active-agent-avatar").unwrap();
+    let loader = cx.debug_bounds("active-agent-loader").unwrap();
+    assert!(avatar.right() < worker.center().x && loader.left() > worker.center().x);
+    let loader_colors = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let bounds = loader.scale(scale);
+            window.painted_quads().into_iter()
+                .filter(|quad| quad.bounds.size.width == px(4.0).scale(scale)
+                    && bounds.contains(&quad.bounds.center()))
+                .map(|quad| quad.background)
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = loader_colors(&mut cx);
+    assert_eq!(before.len(), 9);
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(2765));
+    cx.run_until_parked();
+    cx.draw_frame().unwrap();
+    let after = loader_colors(&mut cx);
+    assert_eq!(after.len(), 9);
+    assert_ne!(before, after, "loader must keep animating after the old one-shot ends");
+    assert!(cx.debug_bounds("active-agent-Reviewed").is_none());
+    assert!(cx.debug_bounds("Open in Zed").is_some());
+    let primary = cx.debug_bounds("open-default-editor").unwrap();
+    let chevron = cx.debug_bounds("open-editor-picker").unwrap();
+    assert!(primary.right() <= chevron.left());
+    cx.simulate_click(chevron.center(), Modifiers::none());
+    assert!(state.read_with(&cx, |s, _| s.editor_picker_open.is_some()));
+    cx.simulate_click(chevron.center(), Modifiers::none());
+    assert!(state.read_with(&cx, |s, _| s.editor_picker_open.is_none()));
+    cx.simulate_click(toggle.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("agent-changes").is_none());
+    assert!(cx.debug_bounds("active-agents").is_none());
+    cx.simulate_click(toggle.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    let active_agent = cx.debug_bounds("active-agent-Scanning").unwrap();
+    cx.simulate_click(active_agent.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("subagent-back").is_some());
+}
+
+#[test]
+fn focused_chat_scrolls_from_both_side_margins() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, _, cx| {
+        s.projects[0].sessions[0].kind = SessionKind::Agent;
+        let chat = &mut s.projects[0].sessions[0].panes[0].chat;
+        chat.active = true;
+        for index in 0..50 {
+            chat.messages.push(Arc::new(ChatMessage::new(
+                ChatRole::User,
+                format!("Message {index}"),
+            )));
+        }
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    let chat_bounds = cx.debug_bounds("agent-chat").unwrap();
+    let y = chat_bounds.top() + chat_bounds.size.height / 2.0;
+    let scroll_top = |cx: &VisualTestContext| {
+        state.read_with(cx, |s, _| {
+            s.projects[0].sessions[0].panes[0]
+                .chat
+                .list_state
+                .logical_scroll_top()
+                .item_ix
+        })
+    };
+    for x in [chat_bounds.left() + px(8.0), chat_bounds.right() - px(30.0)] {
+        let previous = scroll_top(&cx);
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(x, y),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(300.0))),
+            ..Default::default()
+        });
+        cx.draw_frame().unwrap();
+        assert!(
+            scroll_top(&cx) < previous,
+            "wheel events in each margin scroll the chat"
+        );
+    }
+    let button = cx
+        .debug_bounds("scroll-to-bottom-btn")
+        .expect("scroll to bottom button");
+    assert_eq!(button.center().x, chat_bounds.center().x);
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("scroll-to-bottom-btn").is_none());
+
+    for resize in [false, true] {
+        if resize {
+            cx.simulate_resize(gpui::size(px(1050.0), px(800.0)));
+            cx.draw_frame().unwrap();
+        }
+        let track = cx.debug_bounds("focused-chat-scrollbar-track").unwrap();
+        cx.simulate_click(
+            point(track.center().x, track.top() + px(2.0)),
+            Modifiers::none(),
+        );
+        cx.draw_frame().unwrap();
+        assert_eq!(
+            scroll_top(&cx),
+            0,
+            "track must reach unmeasured rows (after resize: {resize})"
+        );
+        assert!(cx.debug_bounds("scroll-to-bottom-btn").is_some());
+
+        cx.simulate_click(
+            point(track.center().x, track.bottom() - px(2.0)),
+            Modifiers::none(),
+        );
+        cx.draw_frame().unwrap();
+        assert!(cx.debug_bounds("scroll-to-bottom-btn").is_none());
+    }
+
+    let track = cx.debug_bounds("focused-chat-scrollbar-track").unwrap();
+    let thumb = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let track = track.scale(scale);
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    quad.bounds.size.width == px(7.0).scale(scale)
+                        && track.contains(&quad.bounds.center())
+                })
+                .expect("chat scrollbar should have a 7 px thumb")
+                .bounds
+        })
+    };
+    let initial_thumb = thumb(&mut cx);
+    let scale = cx.update(|window, _| window.scale_factor());
+    let grab = point(
+        track.center().x,
+        px(initial_thumb.center().y.0 / scale),
+    );
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    let mut previous = scroll_top(&cx);
+    for fraction in [0.75, 0.6, 0.45] {
+        cx.simulate_mouse_move(
+            point(grab.x, track.top() + track.size.height * fraction),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        cx.draw_frame().unwrap();
+        let current = scroll_top(&cx);
+        assert!(
+            current > 0 && current < previous,
+            "drag should stay in history and move monotonically"
+        );
+        previous = current;
+        let height = thumb(&mut cx).size.height.0;
+        assert!(
+            (height - initial_thumb.size.height.0).abs() <= 1.0,
+            "thumb height changed beyond device-pixel rounding"
+        );
+    }
+    cx.simulate_mouse_up(
+        point(grab.x, track.top()),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.draw_frame().unwrap();
+    assert_eq!(
+        scroll_top(&cx),
+        0,
+        "release must use the final pointer position"
+    );
+
+    let viewport = cx.debug_bounds("agent-chat").unwrap();
+    cx.simulate_click(point(viewport.left() + px(8.), viewport.center().y), Modifiers::none());
+    cx.draw_commands();
+    cx.update_window_entity(&state, |s, window, _| {
+        let pane = &s.projects[0].sessions[0].panes[0];
+        assert!(pane.chat.transcript_focus.get().unwrap().is_focused(window));
+    });
+    cx.simulate_keystrokes("pagedown");
+    cx.draw_frame().unwrap();
+    let page = scroll_top(&cx);
+    assert!((1..40).contains(&page), "page down should move into history, got row {page}");
+    cx.simulate_keystrokes("pageup");
+    cx.draw_frame().unwrap();
+    assert_eq!(scroll_top(&cx), 0);
+    cx.simulate_keystrokes("end");
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("scroll-to-bottom-btn").is_none());
+    cx.simulate_keystrokes("home");
+    cx.draw_frame().unwrap();
+    assert_eq!(scroll_top(&cx), 0);
+}
+
+#[test]
+fn focused_layout_places_usage_above_the_composer() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, _, cx| {
+        s.projects[0].sessions[0].kind = SessionKind::Agent;
+        let chat = &mut s.projects[0].sessions[0].panes[0].chat;
+        chat.active = true;
+        chat.messages
+            .push(Arc::new(ChatMessage::new(ChatRole::User, "Hello".into())));
+        chat.set_usage(embedded::AgentUsage {
+            input: 100,
+            output: 20,
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    let usage = cx.debug_bounds("agent-usage").expect("usage visible");
+    let composer = cx.debug_bounds("mirrin-input-bar").unwrap();
+    assert!(cx.debug_bounds("input-mode-terminal-pill").is_none());
+    assert!(cx.debug_bounds("input-mode-agent-pill").is_none());
+    let chat = cx.debug_bounds("agent-chat").unwrap();
+    let first_row = cx.debug_bounds("agent-chat-row").unwrap();
+    assert_eq!(first_row.top(), chat.top() + px(8.0), "short transcripts start at the top");
+    let track = cx.debug_bounds("focused-chat-scrollbar-track").unwrap();
+    assert!(track.bottom() >= composer.bottom());
+    assert_eq!(track.right(), chat.right());
+    let row = cx.debug_bounds("agent-chat-row").unwrap();
+    assert_eq!(composer.left(), row.left() + px(16.0));
+    assert_eq!(composer.right(), row.right() - px(16.0));
+    assert!(usage.bottom() <= chat.top());
+    assert!(usage.bottom() < composer.top());
+    assert!(chat.size.width > composer.size.width);
+}
+
+#[test]
+fn usage_composer_accumulates_finalized_responses_and_preserves_unknown_cost() {
+    use agent_bridge::AgentEvent;
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, _, cx| {
+        s.projects[0].sessions[0].kind = SessionKind::Agent;
+        let chat = &mut s.projects[0].sessions[0].panes[0].chat;
+        chat.active = true;
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    assert!(
+        cx.debug_bounds("agent-usage").is_none(),
+        "usage is hidden before a response"
+    );
+    let empty_bar_height = cx.debug_bounds("mirrin-input-bar").unwrap().size.height;
+    assert!(cx.debug_bounds("agent-context-toggle").is_some());
+    assert!(cx.debug_bounds("agent-context-usage").is_none());
+    cx.update_window_entity(&state, |s, _, cx| {
+        let chat = &mut s.projects[0].sessions[0].panes[0].chat;
+        chat.observe_status(&AgentEvent::Usage(embedded::AgentUsage::default()));
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    assert!(
+        cx.debug_bounds("agent-usage").is_none(),
+        "empty usage remains hidden"
+    );
+    cx.update_window_entity(&state, |s, _, cx| {
+        let chat = &mut s.projects[0].sessions[0].panes[0].chat;
+        // Start a fresh total so the test below can verify known cost accumulation.
+        chat.usage = None;
+        chat.context_usage = Default::default();
+        chat.running = true;
+        chat.observe_status(&AgentEvent::Usage(embedded::AgentUsage {
+            input: 1200,
+            output: 80,
+            cache_read: 8000,
+            cache_write: 500,
+            cost: Some(0.012),
+            ..Default::default()
+        }));
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    let no_limit = cx.debug_bounds("agent-context-usage").expect("context shown before Done");
+    cx.update_window_entity(&state, |s, _, cx| {
+        let chat = &mut s.projects[0].sessions[0].panes[0].chat;
+        chat.observe_status(&AgentEvent::Usage(embedded::AgentUsage {
+            input: 300,
+            output: 20,
+            cache_read: 1000,
+            cache_write: 0,
+            cost: Some(0.003),
+            response: Some(Box::new(embedded::ResponseContext {
+                context_limit: Some(200_000),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }));
+        assert!(chat.running);
+        assert_eq!(
+            chat.usage.as_ref().unwrap().clone(),
+            embedded::AgentUsage {
+                input: 1500,
+                output: 100,
+                cache_read: 9000,
+                cache_write: 500,
+                cost: Some(0.015),
+                ..Default::default()
+            }
+        );
+        cx.notify();
+    });
+    cx.draw_frame().expect("render usage footer");
+    let known_limit = cx.debug_bounds("agent-context-usage").unwrap();
+    assert!(known_limit.size.width > no_limit.size.width, "the reported limit updates the header before Done");
+    let footer = cx.debug_bounds("agent-usage").expect("agent usage visible");
+    let editor = cx.debug_bounds("agent-composer-input").unwrap();
+    let bar = cx.debug_bounds("mirrin-input-bar").unwrap();
+    assert_eq!(
+        empty_bar_height, bar.size.height,
+        "usage must not change input height"
+    );
+    assert!(footer.bottom() < editor.top());
+    if let Some(path) = std::env::var_os("MIRRIN_USAGE_SCREENSHOT") {
+        cx.update(|window, _| window.render_to_image().unwrap().save(path).unwrap());
+    }
+    cx.update_window_entity(&state, |s, _, cx| {
+        let chat = &mut s.projects[0].sessions[0].panes[0].chat;
+        chat.observe_status(&AgentEvent::Usage(embedded::AgentUsage {
+            input: 5,
+            output: 1,
+            ..Default::default()
+        }));
+        assert_eq!(chat.usage.as_ref().unwrap().input, 1505);
+        assert_eq!(
+            chat.usage.as_ref().unwrap().cost,
+            None,
+            "partial pricing must not understate cost"
+        );
+        chat.observe_status(&AgentEvent::Done);
+        chat.active = false;
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    assert!(
+        cx.debug_bounds("agent-usage").is_none(),
+        "terminal mode hides agent metrics"
+    );
+}
+
+#[test]
+fn agent_changes_indicator_opens_the_reusable_changes_pane() {
+    use agent_bridge::{AgentBridge, AgentEvent};
+
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |state, _, cx| {
+        state.projects[0].sessions[0].kind = SessionKind::Agent;
+        let pane = state.pane_mut(1).unwrap();
+        pane.chat.active = true;
+        pane.chat.info_open_compact = true;
+        pane.chat.bridge = Some(AgentBridge::spawn_model(Path::new("."), None).unwrap());
+        pane.chat
+            .messages
+            .push(Arc::new(ChatMessage::new(ChatRole::User, "Hello".into())));
+        let path = state.projects[0].path.clone();
+        state.project_change_counts.insert(
+            path,
+            Some(project_diff::ChangeSummary {
+                files: 3,
+                additions: 12,
+                deletions: 4,
+            }),
+        );
+        cx.notify();
+    });
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("agent-changes").is_some());
+    assert!(cx.debug_bounds("agent-changes-added").is_some());
+    assert!(cx.debug_bounds("agent-changes-removed").is_some());
+    assert!(cx.debug_bounds("agent-change-summary").is_none());
+
+    cx.update_window_entity(&state, |state, _, _| {
+        state.pane_mut(1).unwrap().chat.running = true;
+    });
+    let receive = |cx: &mut gpui::VisualTestContext, events| {
+        cx.update_window_entity(&state, |state, _, cx| {
+            state.pane_mut(1).unwrap().chat.bridge.as_mut().unwrap().queue_replay(events);
+            state.poll_agent_events(cx);
+        });
+        cx.draw_frame().unwrap();
+    };
+    let start = |id: &str, name: &str, input: &str| AgentEvent::ToolStart {
+        id: Some(id.into()), name: name.into(), input: input.into(),
+    };
+    let end = |id: &str, name: &str| AgentEvent::ToolEnd {
+        id: Some(id.into()), name: name.into(), output: "ok".into(), failed: false,
+    };
+    receive(&mut cx, vec![start("read", "read", "{}")]);
+    assert!(cx.debug_bounds("agent-change-summary").is_none());
+    receive(&mut cx, vec![start("edit", "edit", "{}"), start("write", "write", "{}")]);
+    assert!(cx.debug_bounds("agent-change-summary").is_some());
+    receive(&mut cx, vec![end("edit", "edit")]);
+    assert!(cx.debug_bounds("agent-change-summary").is_some());
+    receive(&mut cx, vec![end("write", "write")]);
+    assert!(cx.debug_bounds("agent-change-summary").is_none());
+    receive(&mut cx, vec![start("batch", "batch", r#"{"calls":[{"tool":"read"},{"tool":"write"}]}"#)]);
+    let button = cx.debug_bounds("agent-change-summary").expect("chat change summary");
+    let chat = cx.debug_bounds("agent-chat").expect("chat viewport");
+    assert!((button.center().x - chat.center().x).abs() < px(1.0));
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    state.read_with(&cx, |state, _| {
+        let session = &state.projects[0].sessions[0];
+        assert_eq!(session.panes.len(), 2);
+        assert!(
+            session
+                .panes
+                .iter()
+                .any(|pane| pane.preview_owner == Some(1) && pane.diff_preview.is_some())
+        );
+    });
+    receive(&mut cx, vec![AgentEvent::Done]);
+    assert!(cx.debug_bounds("agent-change-summary").is_none());
+}
+
+#[test]
+fn created_pr_belongs_to_the_originating_chat_even_on_a_shared_branch() {
+    use git_hosting::{ChatPullRequest, GitHubBranch, GitHubRepo, PullRequest, PullRequestLookup, PullRequestState};
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    let worktree = tempfile::tempdir().unwrap();
+    let repo = GitHubRepo::from_remote("https://github.com/example/repo").unwrap();
+    let branch = GitHubBranch { head: repo.clone(), base: repo, name: "feature".into() };
+    let lookup = PullRequestLookup::Branch(branch.clone());
+    let key = branch.pr_key(42);
+    let started_at = git_hosting::unix_time();
+    let pr = PullRequest { number: 42, title: "Add feature".into(), state: PullRequestState::Open, created_at: started_at + 1 };
+    cx.update_window_entity(&state, |state, window, cx| {
+        state.projects[0].sessions[0].kind = SessionKind::Agent;
+        state.sidebar_visible = true;
+        state.create_project_session(0, SessionKind::Agent, window, cx);
+        let other = &state.projects[0].sessions[1];
+        assert_eq!(other.id, 2);
+        for id in [1, state.one_mode_pane(other).unwrap().id] {
+            let pane = state.pane_mut(id).unwrap();
+            pane.one_mode = true;
+            let chat = &mut pane.chat;
+            chat.active = true;
+            chat.info_open = Some(true);
+            chat.info_open_compact = true;
+            chat.workspace_override = Some(worktree.path().to_path_buf());
+            chat.prompt_title = Some("PR thread".into());
+            chat.messages.push(Arc::new(ChatMessage::new(ChatRole::User, "PR thread".into())));
+        }
+        state.git_snapshots.insert(worktree.path().into(), git_workspace::GitWorkspaceSnapshot {
+            is_git_repo: true,
+            current_branch: Some(branch.name.clone()),
+            github: Some(branch.clone()),
+            ..Default::default()
+        });
+        state.pane_mut(1).unwrap().chat.pull_request = Some(ChatPullRequest::Creating { branch: branch.clone(), started_at });
+        assert!(state.github_status.watch_creation(branch.clone(), 1));
+        assert!(state.github_status.begin(&lookup, std::time::Duration::ZERO));
+        state.apply_pull_request_result(&lookup, Ok(Some(pr.clone())), cx);
+        assert_eq!(state.pane_ref(1).unwrap().chat.pull_request, Some(ChatPullRequest::Linked(key.clone())));
+    });
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("open-project-pr").is_none());
+    assert!(cx.debug_bounds("sidebar-pull-request-1").is_some());
+    assert!(cx.debug_bounds("sidebar-pull-request-2").is_none());
+
+    cx.update_window_entity(&state, |state, window, cx| {
+        state.select_session(0, 0, window, cx);
+        state.pane_mut(1).unwrap().chat.workspace_override = None;
+        let exact = PullRequestLookup::Linked(key.clone());
+        assert!(state.github_status.begin(&exact, std::time::Duration::ZERO));
+        state.apply_pull_request_result(&exact, Ok(Some(PullRequest { state: PullRequestState::Merged, ..pr })), cx);
+        assert_eq!(state.github_status.get(&exact).unwrap().pr.as_ref().unwrap().state, PullRequestState::Merged);
+    });
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("open-project-pr").is_some());
+    assert!(cx.debug_bounds("sidebar-pull-request-1").is_some());
+}
+
+
+#[test]
+fn branch_pr_is_discovered_only_for_a_single_chat_and_unlink_sticks() {
+    use git_hosting::{ChatPullRequest, GitHubBranch, GitHubRepo, PullRequest, PullRequestLookup, PullRequestScope, PullRequestState};
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    let repo = GitHubRepo::from_remote("https://github.com/example/repo").unwrap();
+    let branch = GitHubBranch { head: repo.clone(), base: repo, name: "feature".into() };
+    let lookup = PullRequestLookup::Branch(branch.clone());
+    let scope = PullRequestScope { branch: branch.clone(), since: 100 };
+    cx.update_window_entity(&state, |state, window, cx| {
+        state.create_project_session(0, SessionKind::Terminal, window, cx);
+        let other = state.projects[0].sessions[1].panes[0].id;
+        let record = |state: &mut AppState, pane_id, scope| {
+            state.pane_mut(pane_id).unwrap().chat.pull_request_scope = scope;
+        };
+        let receive = |state: &mut AppState, number, created_at, status, cx: &mut Context<AppState>| {
+            assert!(state.github_status.begin(&lookup, std::time::Duration::ZERO));
+            state.apply_pull_request_result(&lookup, Ok(Some(PullRequest {
+                number, title: "Feature".into(), state: status, created_at,
+            })), cx);
+        };
+        let linked = |state: &AppState, id| state.pane_ref(id).unwrap().chat.pull_request.clone();
+        record(state, 1, Some(scope.clone()));
+        receive(state, 42, 99, PullRequestState::Open, cx);
+        assert!(linked(state, 1).is_none(), "don't adopt a PR older than this chat's branch assignment");
+
+        record(state, other, Some(scope));
+        receive(state, 43, 110, PullRequestState::Open, cx);
+        assert!(linked(state, 1).is_none());
+        assert!(linked(state, other).is_none(), "don't guess when two chats worked on the branch");
+
+        record(state, other, None);
+        receive(state, 43, 110, PullRequestState::Draft, cx);
+        assert_eq!(linked(state, 1), Some(ChatPullRequest::Linked(branch.pr_key(43))));
+        assert!(linked(state, other).is_none());
+        state.clear_chat_pull_request(1, cx);
+        receive(state, 43, 110, PullRequestState::Merged, cx);
+        assert_eq!(linked(state, 1), Some(ChatPullRequest::Dismissed(branch.pr_key(43))));
+        receive(state, 44, 120, PullRequestState::Open, cx);
+        assert_eq!(linked(state, 1), Some(ChatPullRequest::Linked(branch.pr_key(44))));
+    });
+}
+
+#[test]
+fn manual_pr_link_dialog_opens_and_cancels_without_changing_chat() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |state, window, cx| state.open_link_pull_request_dialog(1, window, cx));
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("link-pr-form").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("link-pr-form").is_none());
+    assert!(state.read_with(&cx, |state, _| state.pane_ref(1).unwrap().chat.pull_request.is_none()));
+}
+
+#[test]
+fn legacy_workspace_restores_terminal_splits_and_native_agent_draft() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    let (split_id, chat_id) = cx.update_window_entity(&state, |state, window, cx| {
+        state.split_pane(1, gpui::Axis::Horizontal, window, cx);
+        let split_id = state.focused_pane_id.unwrap();
+        state.create_new_session_in_project(0, window, cx);
+        let chat_id = state.focused_pane_id.unwrap();
+        let mut workspace = state.saved_workspace(cx);
+        let sessions = &mut workspace.projects[0].sessions;
+        sessions[0].kind = None;
+        sessions[0].panes[0].draft = "echo left".into();
+        sessions[0].panes[1].draft = "echo right".into();
+        sessions[1].kind = None;
+        let chat = sessions[1]
+            .panes
+            .iter_mut()
+            .find(|pane| pane.id == chat_id)
+            .unwrap();
+        chat.one_mode = true;
+        chat.chat_active = true;
+        chat.agent_draft = "Unsent native prompt".into();
+        let workspace = workspace_state::load_from_text(&serde_json::to_string(&workspace).unwrap());
+        state.startup_loaded = false;
+        state.settings.restore.agent_history = false;
+        state.apply_saved_workspace(
+            RestoreData {
+                workspace,
+                scrollbacks: HashMap::new(),
+                transcripts: HashMap::new(),
+            },
+            cx,
+        );
+        (split_id, chat_id)
+    });
+
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("agent-conversation-header").is_some());
+    state.read_with(&cx, |state, cx| {
+        assert_eq!(state.focused_pane_id, Some(chat_id));
+        let pane = state.pane_ref(chat_id).unwrap();
+        assert!(pane.chat.active);
+        let input = pane.input_state.as_ref().unwrap().read(cx);
+        assert_eq!(input.value().as_str(), "Unsent native prompt");
+    });
+
+    cx.update_window_entity(&state, |state, window, cx| {
+        state.select_session(0, 0, window, cx);
+    });
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("agent-conversation-header").is_none());
+    state.read_with(&cx, |state, cx| {
+        let session = state.active_session().unwrap();
+        assert_eq!(session.panes.len(), 2);
+        let tree = session.pane_tree.as_ref().unwrap();
+        assert!(tree.contains(1) && tree.contains(split_id));
+        for (id, draft) in [(1, "echo left"), (split_id, "echo right")] {
+            let pane = state.pane_ref(id).unwrap();
+            assert!(!pane.chat.active);
+            let input = pane.input_state.as_ref().unwrap().read(cx);
+            assert_eq!(input.value().as_str(), draft);
+        }
+        let saved = state.saved_workspace(cx);
+        let sessions = &saved.projects[0].sessions;
+        assert_eq!(sessions[0].kind, Some(SessionKind::Terminal));
+        assert_eq!(sessions[1].kind, Some(SessionKind::Agent));
+    });
+}
+
+#[test]
+fn sidebar_show_more_reveals_the_rest_of_the_active_threads() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.update_window_entity(&state, |s, window, cx| {
+        s.set_theme_preference(ThemePreference::Light, Some(window), cx);
+        for idx in 2..=17 {
+            let title: SharedString = format!("Session {idx:02}: conversation title").into();
+            s.projects[0].sessions.push(Session {
+                kind: SessionKind::Terminal,
+                id: idx,
+                uid: paths::uid("s"),
+                scratch_dir: None,
+                title: title.clone(),
+                display_title: title,
+                logo: logos::default_logo(),
+                pane_tree: None,
+                maximized_pane_id: None,
+                panes: Vec::new(),
+                status: SessionStatus::Idle,
+            });
+        }
+        s.rebuild_session_index();
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(1200.0), px(900.0)));
+    cx.simulate_mouse_move(point(px(600.0), px(400.0)), None, Modifiers::none());
+    cx.run_until_parked();
+    cx.draw_frame().unwrap();
+    let more = cx.debug_bounds("sidebar-active-show-more").unwrap();
+    assert!(cx.debug_bounds("session-row-2").is_none());
+    cx.simulate_click(more.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    state.read_with(&cx, |s, _| {
+        let groups = s.sidebar_thread_groups();
+        assert_eq!(groups.active.len(), 17);
+        assert_eq!(groups.hidden_active, 0);
+    });
+    cx.simulate_mouse_move(more.center(), None, Modifiers::none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: more.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-3000.0))),
+        ..Default::default()
+    });
+    cx.draw_frame().unwrap();
+    let less = cx.debug_bounds("sidebar-active-show-more").unwrap();
+    cx.simulate_click(less.center(), Modifiers::none());
+    cx.draw_frame().unwrap();
+    assert!(cx.debug_bounds("session-row-2").is_none());
+}
+
+#[test]
+fn empty_closed_sidebar_search_does_not_invalidate_the_root() {
+    let mut app = TestAppContext::new();
+    let (mut cx, state) = open_app(&mut app);
+    cx.draw_commands();
+    let before = APP_ROOT_RENDERS.with(|count| count.get());
+    cx.update_window_entity(&state, |state, window, cx| state.close_sidebar_search(window, cx));
+    cx.draw_commands();
+    assert_eq!(APP_ROOT_RENDERS.with(|count| count.get()), before);
+}

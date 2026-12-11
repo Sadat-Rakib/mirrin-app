@@ -1,0 +1,127 @@
+# Core checks for main pushes and PRs, also used by full CI.
+
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+    inputs:
+      headless_ui:
+        description: Run headless workspace UI tests after cargo check
+        type: boolean
+        default: false
+
+# New commits supersede routine checks, not nightly or release runs.
+concurrency:
+  group: ${{ github.workflow }}-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+  launcher:
+    name: npm launcher
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  check:
+    name: cargo check
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      # Same system libraries the release build needs (see release.yml).
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-x11-dev \
+            libxkbcommon-dev \
+            libfreetype6-dev \
+            libxcb1-dev \
+            fonts-dejavu-core \
+            libvulkan1 \
+            mesa-vulkan-drivers
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Run headless workspace UI regressions
+        if: inputs.headless_ui
+        env:
+          GPUI_A11Y_ACTIVE: "1"
+          MIRRIN_DATA_DIR: ${{ runner.temp }}/mirrin-ui
+          MIRRIN_DISABLE_RESTORE: "1"
+          MIRRIN_NO_SOUND: "1"
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/mirrin-ui-runtime
+        run: |
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          cargo test --locked --bin mirrin -- --include-ignored \
+            legacy_workspace_restores_terminal_splits_and_native_agent_draft \
+            native_agent_sidebar_lifecycle_ignores_hidden_shell \
+            new_sidebar_thread_search_filters_projects_from_keyboard_input \
+            desktop_accessibility_tree
+
+      - name: Check standalone terminal lockfile
+        run: cargo metadata --locked --manifest-path terminal/Cargo.toml --format-version 1 > /dev/null
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-x11-dev \
+            libxkbcommon-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxcb1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked

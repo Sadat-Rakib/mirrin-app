@@ -1,0 +1,36 @@
+{
+  "name": "mirrin-code",
+  "version": "0.1.1",
+  "description": "Launch the native Mirrin terminal and desktop workspace",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sadat-Rakib/mirrin-app.git",
+    "directory": "cli"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "mirrin": "./dist/mirrin.js",
+    "mirrin-code": "./dist/mirrin-desktop.js"
+  },
+  "files": [
+    "dist/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "build": "npm run typecheck && vite build",
+    "prepack": "npm run build"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

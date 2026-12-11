@@ -1,0 +1,1174 @@
+struct ChatWorkTimer {
+    started_at: u64,
+    color: Hsla,
+    _ticker: gpui::Task<()>,
+}
+
+impl Render for ChatWorkTimer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let elapsed = chat_timestamp_ms()
+            .unwrap_or(self.started_at)
+            .saturating_sub(self.started_at);
+        div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .text_size(px(12.0))
+            .text_color(self.color)
+            .child(format!("({})", agent_appearance::work_duration(elapsed)))
+    }
+}
+
+fn chat_needs_scroll_to_bottom(list: &TranscriptListState) -> bool {
+    !list.is_following_tail() && list.is_scrolled_to_end() == Some(false)
+}
+
+fn worker_detail(text: &str) -> Option<SharedString> {
+    let prefix = &text[..text.floor_char_boundary(text.len().min(512))];
+    let line = first_line(prefix).trim();
+    (!line.is_empty()).then(|| clip_tool_text(line, 112).0.into())
+}
+
+impl AppState {
+    fn render_agent_chat_body(
+        &self,
+        pane: &TerminalPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let visible = pane.chat.visible_messages();
+        if let Some(view) = &pane.chat.worker_view {
+            let workers = subagent_chat::rows(visible);
+            if let Some(worker) = workers
+                .iter()
+                .find(|row| row.index == view.index && row.worker.id == view.id)
+            {
+                return self.render_worker_view(pane, view, worker, window, cx);
+            }
+        }
+        let pane_id = pane.id;
+        if visible.is_empty() {
+            return self.render_agent_welcome(pane_id, cx).h_full().into_any_element();
+        }
+
+        let running = pane.chat.visible_running();
+        self.render_chat_transcript(
+            pane_id,
+            pane.chat.list_source(running),
+            ("agent-chat", pane_id),
+            "agent-chat",
+            false,
+            window,
+            cx,
+        )
+    }
+
+    fn render_agent_welcome(&self, pane_id: usize, cx: &App) -> gpui::Stateful<Div> {
+        let foreground = self.tokens(cx).chat().foreground;
+        let title = self.active_project().map_or_else(
+            || "What should we work on?".to_owned(),
+            |project| format!("What should we do in {}?", project.name),
+        );
+        div()
+            .id(("agent-default-screen", pane_id))
+            .debug_selector(|| "agent-default-screen".into())
+            .w_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(14.0))
+            .px(agent_appearance::GUTTER)
+            .text_center()
+            .text_color(foreground)
+            .child(if let Some(bot) = self.bot_for_pane(pane_id) {
+                bot_avatar::avatar(bot.avatar, px(40.0)).into_any_element()
+            } else {
+                svg()
+                    .path("mirrin-agent-wordmark.svg")
+                    .w_full()
+                    .max_w(px(300.0))
+                    .h(px(105.0))
+                    .text_color(foreground)
+                    .into_any_element()
+            })
+            .child(
+                div()
+                    .max_w(agent_appearance::COLUMN_WIDTH)
+                    .text_size(px(27.0))
+                    .line_height(px(32.0))
+                    .child(title),
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_chat_transcript(
+        &self,
+        pane_id: usize,
+        source: ChatListSource<'_>,
+        id: (&'static str, usize),
+        debug_name: &'static str,
+        worker: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let render_start = std::time::Instant::now();
+        let tokens = self.tokens(cx);
+        let agent_layout = self.pane_uses_agent_layout(pane_id);
+        let conversation = source.conversation_key;
+        let row_start = std::time::Instant::now();
+        let row_cache = Self::build_chat_rows_from(&source);
+        let cached = row_cache.borrow();
+        let rows = &cached.rows;
+        crate::stream_timing::record_since("ui.render_rows", row_start);
+
+        let activity = match rows.last() {
+            Some(ChatRow::Running(activity)) => Some(activity.clone()),
+            _ => None,
+        };
+        let row_count = if worker {
+            cached.list_item_count()
+        } else {
+            rows.len() - usize::from(activity.is_some())
+        };
+        let work_started_at = activity.as_ref().and_then(|_| {
+            cached.state.turn_start.checked_sub(1)
+                .and_then(|index| source.messages.get(index))
+                .and_then(|message| message.source_timestamp)
+        });
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(conversation, &mut hasher);
+        drop(cached);
+        source.sync_rows(row_count, std::hash::Hasher::finish(&hasher));
+        let host = UiHost::new(cx.weak_entity());
+        let snapshot = Rc::new(ChatSnapshot {
+            markdown: self.pane_ref(pane_id).map(|pane| {
+                gpui_component::text::AgentMarkdownContext {
+                    pane_id,
+                    base: Arc::from(self.agent_working_directory_ref(pane)),
+                }
+            }),
+            work_started_at,
+            focused_layout: agent_layout,
+            pane_id,
+            conversation: conversation.into(),
+            tokens,
+            rows: row_cache,
+            list_state: Some(source.list_state.clone()),
+            preserve_anchor: !source.list_state.is_following_tail(),
+            host,
+            inline_canvas: (!worker).then(|| self.inline_canvas_view(pane_id)).flatten(),
+        });
+        let list_state = source.list_state.clone();
+        let view = window.current_view();
+        let focused_scrollbar = self
+            .pane_ref(pane_id)
+            .filter(|_| !worker && agent_layout)
+            .and_then(|pane| {
+                let scrollbar = pane.chat.focused_scrollbar.borrow();
+                Some((scrollbar.as_ref()?.entity_id(), pane.chat.scrollbar_metrics.clone()))
+            });
+        let chat_view = div()
+            .id(id)
+            .debug_selector(move || debug_name.to_string())
+            .size_full()
+            .bg(tokens.chat().background)
+            .flex()
+            .justify_center()
+            .child(transcript_list(list_state.clone(), move |index, window, cx| {
+                Self::render_transcript_row(&snapshot, index, worker, window, cx)
+            }));
+
+        let show_jump = chat_needs_scroll_to_bottom(&list_state);
+        let scroll_to_bottom_btn = if show_jump {
+            let btn_id = if worker {
+                ("subagent-scroll-to-bottom-btn", pane_id)
+            } else {
+                ("scroll-to-bottom-btn", pane_id)
+            };
+            let chat = tokens.chat();
+            let button = div()
+                    .id(btn_id)
+                    .debug_selector(|| "scroll-to-bottom-btn".to_string())
+                    .occlude()
+                    .tab_index(0)
+                    .role(gpui::Role::Button)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .rounded_full()
+                    .bg(chat.background)
+                    .border_1()
+                    .border_color(chat.border)
+                    .shadow_md()
+                    .text_size(px(12.0))
+                    .text_color(chat.foreground)
+                    .hover(|s| s.bg(tokens.sidebar_item_hover))
+                    .focus_visible(move |s| s.border_color(chat.foreground))
+                    .child(svg().path("icons/chevron-down.svg").size(px(14.0)))
+                    .child("Scroll to end")
+                    .on_key_down({
+                        let list = list_state.clone();
+                        move |event, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                list.follow_tail();
+                                cx.notify(view);
+                            }
+                        }
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        {
+                            let list = list_state.clone();
+                            move |_, _, cx| {
+                                cx.stop_propagation();
+                                list.follow_tail();
+                                cx.notify(view);
+                            }
+                        },
+                    );
+            Some(div().absolute().left_0().right_0().bottom(px(10.0)).flex().justify_center().child(button))
+        } else {
+            None
+        };
+
+        let scrollbar = (!agent_layout || worker).then(|| {
+            let scrollbar = ChatScrollbarHandle {
+                list: list_state.clone(),
+                focused_track: None,
+            }
+            .element()
+            .id(if worker {
+                ("subagent-chat-scrollbar", pane_id)
+            } else {
+                ("agent-chat-scrollbar", pane_id)
+            });
+            let scrollbar = if agent_layout {
+                scrollbar.scrollbar_show(gpui_component::scroll::ScrollbarShow::Always)
+            } else {
+                scrollbar
+            };
+            div().absolute().inset_0().child(scrollbar)
+        });
+
+        let status = activity.filter(|_| !worker).map(|activity| {
+            div()
+                .debug_selector(|| "agent-live-status".to_string())
+                .w_full()
+                .max_w(agent_appearance::COLUMN_WIDTH)
+                .px(agent_appearance::GUTTER)
+                .pb(px(6.0))
+                .flex_shrink_0()
+                .child(Self::render_chat_activity(
+                    pane_id,
+                    tokens,
+                    work_started_at,
+                    &activity,
+                    true,
+                    window,
+                    cx,
+                ))
+        });
+        crate::stream_timing::record_since("ui.render_chat", render_start);
+        let transcript = div()
+            .relative()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(chat_view)
+            .child(
+                canvas(
+                    move |_, _, cx| {
+                        if let Some((scrollbar, metrics)) = focused_scrollbar {
+                            let geometry = (
+                                list_state.scroll_px_offset_for_scrollbar(),
+                                list_state.max_offset_for_scrollbar(),
+                            );
+                            if metrics.replace(geometry) != geometry {
+                                cx.notify(scrollbar);
+                            }
+                        }
+                        if chat_needs_scroll_to_bottom(&list_state) != show_jump {
+                            cx.notify(view);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(scrollbar)
+            .children(scroll_to_bottom_btn);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(transcript)
+            .children(status)
+            .into_any_element()
+    }
+
+    fn build_chat_rows(
+        chat: &PaneChat,
+        running: bool,
+    ) -> std::rc::Rc<std::cell::RefCell<ChatRowCache>> {
+        Self::build_chat_rows_from(&chat.list_source(running))
+    }
+
+    fn build_chat_rows_from(
+        source: &ChatListSource<'_>,
+    ) -> std::rc::Rc<std::cell::RefCell<ChatRowCache>> {
+        let visible = source.messages;
+        let running = source.running;
+        let mut cache = source.row_cache.borrow_mut();
+        let same_conversation = cache.conversation.as_deref() == Some(source.conversation_key);
+        if !same_conversation || visible.len() < cache.message_count || cache.state.cursor > visible.len() {
+            let scroll_rows = if same_conversation {
+                std::mem::take(&mut cache.scroll_rows)
+            } else {
+                Vec::new()
+            };
+            *cache = ChatRowCache {
+                conversation: Some(source.conversation_key.to_owned()),
+                scroll_rows,
+                dirty: true,
+                workers_dirty: true,
+                ..Default::default()
+            };
+        }
+        let tail = visible
+            .last()
+            .map_or(0, |message| Arc::as_ptr(message) as usize);
+        if !cache.dirty && (visible.len() != cache.message_count || tail != cache.tail) {
+            let from = visible.len().min(cache.message_count).saturating_sub(1);
+            cache.invalidate_from(from);
+            cache.activity = None;
+            if visible[from..].iter().any(|message| {
+                message
+                    .tool
+                    .as_ref()
+                    .is_some_and(|tool| !tool.workers.is_empty())
+            }) {
+                cache.invalidate_workers();
+            }
+        }
+        if running != cache.running {
+            let from = cache
+                .state
+                .last_assistant_row
+                .and_then(|row| cache.checkpoints.get(row))
+                .map_or(visible.len().saturating_sub(1), |checkpoint| {
+                    checkpoint.cursor
+                });
+            cache.invalidate_from(from);
+            cache.activity = None;
+        }
+        if !cache.dirty {
+            return std::rc::Rc::clone(source.row_cache);
+        }
+        if cache.workers_dirty {
+            cache.workers = subagent_chat::rows(visible)
+                .into_iter()
+                .map(|row| WorkerRowSnapshot {
+                    index: row.index,
+                    id: row.worker.id.clone(),
+                    avatar: row.avatar,
+                    title: row.worker.display_title(),
+                    status: worker_status_label(row.worker.status_label()),
+                    detail: row.worker.result.as_deref().and_then(worker_detail),
+                })
+                .collect();
+            cache.workers_dirty = false;
+        }
+        cache.message_count = visible.len();
+        cache.running = running;
+        cache.tail = tail;
+        cache.dirty = false;
+        let ChatRowCache {
+            rows,
+            checkpoints,
+            state,
+            workers,
+            activity,
+            ..
+        } = &mut *cache;
+        #[cfg(test)]
+        let kept_rows = rows.len();
+        let ChatRowCheckpoint {
+            mut cursor,
+            mut turn_start,
+            mut last_assistant_row,
+            mut worked,
+        } = *state;
+        let mut worker_index = workers.partition_point(|worker| worker.index < cursor);
+        while cursor < visible.len() {
+            let checkpoint = ChatRowCheckpoint {
+                cursor,
+                turn_start,
+                last_assistant_row,
+                worked,
+            };
+            if worked.is_some_and(|range| cursor >= range.end) { worked = None; }
+            let message = &visible[cursor];
+            if message.worked_end > cursor && worked.is_none_or(|range| range.start != cursor) {
+                let open = source.expanded_turns.get(source.conversation_key).is_some_and(|turns| turns.contains(&cursor));
+                checkpoints.push(checkpoint);
+                let details = &visible[cursor..message.worked_end];
+                let (mut calls, mut failed, mut has_details) = (0, 0, false);
+                let mut stopped = false;
+                for (offset, detail) in details.iter().enumerate() {
+                    has_details |= Some(cursor + offset) != message.worked_answer
+                        && detail.role != ChatRole::Plan;
+                    stopped |=
+                        detail.role == ChatRole::Status && detail.text == STOPPED_TURN_STATUS;
+                    if let Some(tool) = &detail.tool {
+                        if let Some(report) = &tool.codemode_report {
+                            calls += report.calls.len();
+                            failed += report.calls.iter().filter(|call| call.state == embedded::CodemodeCallState::Failed).count();
+                        } else {
+                            calls += if chat_batch::is_batch(&tool.name) { chat_batch::known_count(tool).unwrap_or(1) } else { 1 };
+                            failed += tool.batch_result.as_ref().map_or(0, |result| result.failed_count())
+                                .max(usize::from(tool.state == ToolState::Failed));
+                        }
+                    }
+                }
+                let outcome = if stopped {
+                    Some("Stopped")
+                } else if message
+                    .worked_answer
+                    .is_some_and(|index| visible[index].role == ChatRole::Error)
+                {
+                    Some("Failed")
+                } else {
+                    None
+                };
+                rows.push(ChatRow::Worked {
+                    start: cursor,
+                    elapsed_ms: message.worked_ms,
+                    outcome,
+                    open,
+                    has_details,
+                    calls,
+                    failed,
+                });
+                worked = Some(WorkedRange {
+                    start: cursor,
+                    end: message.worked_end,
+                    answer: message.worked_answer,
+                    open,
+                });
+                continue;
+            }
+            if let Some(range) = worked.filter(|range| !range.open && range.answer != Some(cursor) && message.role != ChatRole::Plan) {
+                while cursor < range.end && range.answer != Some(cursor) && visible[cursor].role != ChatRole::Plan {
+                    cursor += 1;
+                }
+                worker_index = workers.partition_point(|worker| worker.index < cursor);
+                continue;
+            }
+            if message
+                .tool
+                .as_ref()
+                .is_some_and(|tool| !tool.workers.is_empty())
+            {
+                let start = cursor;
+                while cursor < visible.len()
+                    && visible[cursor]
+                        .tool
+                        .as_ref()
+                        .is_some_and(|tool| !tool.workers.is_empty())
+                {
+                    cursor += 1;
+                }
+                if worker_index < workers.len() && workers[worker_index].index < cursor {
+                    let mut block = Vec::new();
+                    while worker_index < workers.len() && workers[worker_index].index < cursor {
+                        let mut worker = workers[worker_index].clone();
+                        if worker.detail.is_none()
+                            && let Some(tool) = visible[worker.index].tool.as_ref()
+                            && tool.name == embedded::subagent_tool::NAME
+                            && (worker.is_active()
+                                || (worker.status == "was interrupted" && tool.state == ToolState::Failed))
+                        {
+                            worker.detail = worker_detail(&tool.preview);
+                        }
+                        block.push(worker);
+                        worker_index += 1;
+                    }
+                    checkpoints.push(checkpoint);
+                    rows.push(ChatRow::Subagents { start, rows: block });
+                }
+                continue;
+            }
+            if message.role == ChatRole::Thinking || (message.role == ChatRole::Tool
+                && message.tool.as_ref().is_some_and(|tool| tool.name != "codemode" && !chat_batch::is_batch(&tool.name)))
+            {
+                let start = cursor;
+                let mut has_live_reasoning = false;
+                let mut running_calls = 0;
+                let mut failed_calls = 0;
+                while let Some(message) = visible.get(cursor)
+                    && worked.is_none_or(|range| cursor < range.end)
+                {
+                    if message.role == ChatRole::Thinking {
+                        has_live_reasoning |= message.streaming;
+                    } else if let Some(tool) = message.tool.as_ref().filter(|tool| {
+                        message.role == ChatRole::Tool && tool.workers.is_empty() && tool.name != "codemode" && !chat_batch::is_batch(&tool.name)
+                    }) {
+                        running_calls += usize::from(tool.state == ToolState::Running);
+                        failed_calls += usize::from(tool.state == ToolState::Failed);
+                    } else { break; }
+                    cursor += 1;
+                }
+                let live = worked.is_none()
+                    && running
+                    && (has_live_reasoning || running_calls > 0 || cursor == visible.len());
+                let open = live
+                    || source
+                        .expanded_tool_groups
+                        .get(source.conversation_key)
+                        .is_some_and(|groups| groups.contains(&start));
+                checkpoints.push(checkpoint);
+                if cursor == start + 1 && (message.tool.is_some() || worked.is_some()) {
+                    rows.push(ChatRow::Message {
+                        index: start,
+                        message: message.clone(),
+                        live,
+                        copy_range: None,
+                    });
+                } else {
+                    let messages = &visible[start..cursor];
+                    let (icon, label) = summarize_tool_kinds(
+                        messages
+                            .iter()
+                            .filter_map(|message| message.tool.as_ref())
+                            .map(|tool| tool.display.activity()),
+                    );
+                    rows.push(ChatRow::ToolGroup {
+                        start,
+                        messages: Arc::from(messages),
+                        summary: ToolGroupSummary {
+                            icon,
+                            label: label.into(),
+                            running: running_calls,
+                            failed: failed_calls,
+                        },
+                        live,
+                        open,
+                    });
+                    if open {
+                        for (offset, message) in messages.iter().enumerate() {
+                            checkpoints.push(checkpoint);
+                            rows.push(ChatRow::ToolCall {
+                                index: start + offset,
+                                message: message.clone(),
+                                live,
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
+            if message.role == ChatRole::User {
+                turn_start = cursor + 1;
+                last_assistant_row = None;
+            }
+            let copy_range = if message.role == ChatRole::Assistant && !message.text.is_empty() {
+                if let Some(previous) = last_assistant_row
+                    && let ChatRow::Message { copy_range, .. } = &mut rows[previous]
+                {
+                    *copy_range = None;
+                }
+                last_assistant_row = Some(rows.len());
+                Some((turn_start, cursor))
+            } else {
+                None
+            };
+            let live = running && cursor + 1 == visible.len();
+            checkpoints.push(checkpoint);
+            rows.push(ChatRow::Message {
+                index: cursor,
+                message: Arc::clone(message),
+                live,
+                copy_range,
+            });
+            cursor += 1;
+        }
+        *state = ChatRowCheckpoint {
+            cursor,
+            turn_start,
+            last_assistant_row,
+            worked,
+        };
+        if running {
+            if let Some(previous) = last_assistant_row
+                && let ChatRow::Message { copy_range, .. } = &mut rows[previous]
+            {
+                *copy_range = None;
+            }
+            let activity = activity.get_or_insert_with(|| {
+                let (label, failed) = chat_activity_label(visible);
+                ChatActivity {
+                    tooltip: chat_activity_tooltip(visible, &label).into(),
+                    label: label.into(),
+                    failed,
+                }
+            });
+            checkpoints.push(*state);
+            rows.push(ChatRow::Running(activity.clone()));
+        }
+        #[cfg(test)]
+        {
+            let built = rows.len() - kept_rows;
+            cache.built_rows += built;
+        }
+        std::rc::Rc::clone(source.row_cache)
+    }
+
+    #[cfg(test)]
+    fn render_chat_row(
+        snapshot: &ChatSnapshot,
+        index: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        Self::render_transcript_row(snapshot, index, false, window, cx).0
+    }
+
+    fn render_transcript_row(
+        snapshot: &ChatSnapshot,
+        index: usize,
+        worker: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (AnyElement, bool) {
+        let cached = snapshot.rows.borrow();
+        let Some(row) = cached.rows.get(index) else {
+            return (div().into_any_element(), true);
+        };
+        let tokens = snapshot.tokens;
+        let measurement = ChatRowMeasurement {
+            ready: std::cell::Cell::new(true),
+            list_row: snapshot.list_state.as_ref().map(|list| (list, index, snapshot.preserve_anchor)),
+        };
+        let measurement_ready = Some(&measurement);
+        let inner: AnyElement = match row {
+            ChatRow::Worked {
+                start,
+                elapsed_ms,
+                outcome,
+                open,
+                has_details,
+                calls,
+                failed,
+            } => {
+                let start = *start;
+                let pane_id = snapshot.pane_id;
+                let mut label = match outcome {
+                    Some(outcome) => elapsed_ms.map_or_else(
+                        || (*outcome).to_owned(),
+                        |elapsed| {
+                            format!("{outcome} · {}", agent_appearance::work_duration(elapsed))
+                        },
+                    ),
+                    None => elapsed_ms
+                        .map_or_else(|| "Worked".to_string(), agent_appearance::worked_label),
+                };
+                if *calls > 0 {
+                    label.push_str(&format!(" · {calls} tool {}", if *calls == 1 { "call" } else { "calls" }));
+                }
+                div()
+                    .id(("worked-turn", start))
+                    .debug_selector(move || format!("worked-turn-{start}"))
+                    .w_full()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .text_color(tokens.text_secondary)
+                    .when(*has_details, |header| {
+                        header.tab_index(0).role(gpui::Role::Button).aria_expanded(*open).cursor_pointer()
+                            .hover(move |style| style.text_color(tokens.chat().foreground))
+                            .focus_visible(move |style| style.text_color(tokens.chat().foreground))
+                            .on_mouse_down(MouseButton::Left, snapshot.host.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_worked_turn(pane_id, start, cx);
+                            }))
+                            .on_key_down(snapshot.host.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.toggle_worked_turn(pane_id, start, cx);
+                                }
+                            }))
+                    })
+                    .child(div().debug_selector(|| "worked-turn-label".into()).min_w_0().truncate()
+                        .when(*outcome == Some("Failed"), |label| label.text_color(tokens.block_failure))
+                        .child(label))
+                    .when(*failed > 0, |header| header.child(
+                        div().flex_shrink_0().text_color(tokens.block_failure)
+                            .child(format!("· {failed} failed")),
+                    ))
+                    .when(*has_details, |header| header.child(tool_activity_chevron(*open, tokens)))
+                    .child(div().ml(px(4.0)).flex_1().h(px(1.0)).bg(tokens.chat().border))
+                    .into_any_element()
+            }
+            ChatRow::Subagents { start, rows } => {
+                let rendered = rows
+                    .iter()
+                    .map(|row| {
+                        Self::render_worker_row(snapshot.pane_id, row, tokens, &snapshot.host)
+                    })
+                    .collect::<Vec<_>>();
+                div()
+                    .debug_selector({
+                        let start = *start;
+                        move || format!("subagent-list-{start}")
+                    })
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(tokens.text_muted)
+                            .child("Subagents"),
+                    )
+                    .children(rendered)
+                    .into_any_element()
+            }
+            ChatRow::ToolGroup {
+                start,
+                messages,
+                summary,
+                live,
+                open,
+            } => {
+                let start = *start;
+                let mut group = div().w_full().min_w_0().flex().flex_col();
+                if !live {
+                    if !*open {
+                        for message in messages.iter() {
+                            if let Some(marker) = tool_paint_marker(message.tool.as_ref().and_then(|tool| tool.id.as_deref()), false) {
+                                group = group.relative().child(marker);
+                            }
+                        }
+                    }
+                    let pane_id = snapshot.pane_id;
+                    group = group.child(
+                        tool_activity_row(tokens)
+                            .id(SharedString::from(format!("tool-group-{pane_id}-{start}")))
+                            .debug_selector(move || format!("tool-group-{start}"))
+                            .tab_index(0)
+                            .role(gpui::Role::Button)
+                            .aria_expanded(*open)
+                            .hover(move |style| style.text_color(tokens.chat().foreground))
+                            .focus_visible(move |style| style.text_color(tokens.chat().foreground))
+                            .on_key_down(snapshot.host.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.toggle_chat_tool_group(pane_id, start, cx);
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                snapshot
+                                    .host
+                                    .listener(move |this, _: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_chat_tool_group(pane_id, start, cx);
+                                    }),
+                            )
+                            .child(tool_activity_icon(summary.icon.clone()))
+                            .child(div().min_w_0().truncate().child(summary.label.clone()))
+                            .when(summary.failed > 0, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(tokens.block_failure)
+                                        .child(format!("· {} failed", summary.failed)),
+                                )
+                            })
+                            .child(tool_activity_chevron(*open, tokens)),
+                    );
+                } else {
+                    group = group.child(
+                        tool_activity_row(tokens)
+                            .cursor(CursorStyle::Arrow)
+                            .child(tool_activity_icon(summary.icon.clone()))
+                            .child(div().min_w_0().truncate().child(summary.label.clone()))
+                            .when(summary.failed > 0, |row| {
+                                row.child(
+                                    div()
+                                        .text_color(tokens.block_failure)
+                                        .child(format!("· {} failed", summary.failed)),
+                                )
+                            })
+                            .when(summary.running > 0, |row| {
+                                row.child(format!("· {} running", summary.running))
+                            }),
+                    );
+                }
+                group.into_any_element()
+            }
+            ChatRow::ToolCall { index, message, live } => div()
+                .w_full()
+                .when(!live, |row| row.pl(px(8.0)))
+                .child(div().min_w_0().when(!live, |row| {
+                    row.border_l_1().border_color(tokens.chat().border).pl(px(12.0))
+                }).child(Self::render_chat_message(
+                    message,
+                    ChatMessageOptions {
+                        pane_id: snapshot.pane_id,
+                        conversation: snapshot.conversation.as_ref(),
+                        index: *index,
+                        running: *live,
+                        copy_range: None,
+                        inline_canvas: None,
+                        canvas_controls: false,
+                    },
+                    &snapshot.host,
+                    ChatRenderContext {
+                        tokens,
+                        window,
+                        cx,
+                        measurement_ready,
+                        markdown: snapshot.markdown.as_ref(),
+                    },
+                )))
+                .into_any_element(),
+            ChatRow::Message {
+                index,
+                message,
+                live,
+                copy_range,
+            } => Self::render_chat_message(
+                message,
+                ChatMessageOptions {
+                    pane_id: snapshot.pane_id,
+                    conversation: snapshot.conversation.as_ref(),
+                    index: *index,
+                    running: *live,
+                    copy_range: *copy_range,
+                    inline_canvas: snapshot.inline_canvas.as_ref(),
+                    canvas_controls: !worker && snapshot.focused_layout,
+                },
+                &snapshot.host,
+                ChatRenderContext {
+                    tokens,
+                    window,
+                    cx,
+                    measurement_ready,
+                    markdown: snapshot.markdown.as_ref(),
+                },
+            ),
+            ChatRow::Running(activity) => Self::render_chat_activity(
+                snapshot.pane_id,
+                tokens,
+                snapshot.work_started_at,
+                activity,
+                true,
+                window,
+                cx,
+            )
+            .into_any_element(),
+        };
+        let live_tools = matches!(row, ChatRow::ToolGroup { live: true, .. });
+        let focused_user = snapshot.focused_layout
+            && matches!(row, ChatRow::Message { message, .. } if message.role == ChatRole::User);
+        let row_gap = if focused_user {
+            24.0
+        } else if live_tools || matches!(row, ChatRow::ToolCall { .. }) {
+            2.0
+        } else if matches!(row, ChatRow::Worked { .. } | ChatRow::ToolGroup { .. }) {
+            14.0
+        } else {
+            12.0
+        };
+        let mut content = div()
+            .debug_selector(|| "agent-chat-row".to_string())
+            .w_full()
+            .min_w_0()
+            .max_w(agent_appearance::COLUMN_WIDTH)
+            .px(agent_appearance::GUTTER)
+            .font_family(cx.theme().font_family.clone())
+            .text_size(agent_appearance::FONT_SIZE)
+            .line_height(agent_appearance::LINE_HEIGHT)
+            .text_color(tokens.chat().foreground)
+            .when(focused_user, |row| row.pt(px(24.0)))
+            .child(inner);
+        // Standalone worker transcripts have no composer footer.
+        if worker && let Some(ChatRow::Running(activity)) = cached.rows.get(index + 1) {
+            content = content.flex().flex_col().gap(px(row_gap)).pb(px(12.0)).child(
+                Self::render_chat_activity(
+                    snapshot.pane_id,
+                    tokens,
+                    snapshot.work_started_at,
+                    activity,
+                    !snapshot.preserve_anchor,
+                    window,
+                    cx,
+                ),
+            );
+        } else {
+            content = content.pb(px(row_gap));
+        }
+        (
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                // Keep the insets in the measured content so the scrollbar and wheel share endpoints.
+                .when(index == 0, |row| row.pt(px(8.0)))
+                .when(index + 1 == cached.list_item_count(), |row| row.pb(px(20.0)))
+                .child(content)
+                .into_any_element(),
+            measurement.ready.get(),
+        )
+    }
+
+    fn render_chat_activity(
+        pane_id: usize,
+        tokens: ThemeTokens,
+        work_started_at: Option<u64>,
+        activity: &ChatActivity,
+        animate: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let ChatActivity {
+            label,
+            tooltip,
+            failed,
+        } = activity;
+        let failed = *failed;
+        let timer = work_started_at.map(|started_at| {
+            let color = tokens.text_muted;
+            let timer = window.use_keyed_state(SharedString::from(format!("chat-work-timer-{pane_id}-{started_at}")), cx, |_, cx| {
+                let executor = cx.background_executor().clone();
+                let ticker = cx.spawn(async move |timer, cx| loop {
+                    executor.timer(std::time::Duration::from_secs(1)).await;
+                    if timer.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                });
+                ChatWorkTimer { started_at, color, _ticker: ticker }
+            });
+            if timer.read(cx).color != color {
+                timer.update(cx, |timer, cx| {
+                    timer.color = color;
+                    cx.notify();
+                });
+            }
+            timer
+        });
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .gap(px(6.0))
+            .py(px(2.0))
+            .id(("agent-activity", pane_id))
+            .debug_selector(|| "agent-activity".to_string())
+            .tooltip({
+                let tooltip = tooltip.clone();
+                move |_, cx| {
+                    cx.new(|_| gpui_component::tooltip::Tooltip::new(tooltip.clone()))
+                        .into()
+                }
+            })
+            .when(failed, |status| {
+                status.child(
+                    svg()
+                        .path("icons/x.svg")
+                        .size(px(14.0))
+                        .text_color(tokens.block_failure),
+                )
+            })
+            .when(!failed && animate && !cx.reduce_motion(), |status| {
+                status.child(animated_agent_loader(
+                    ("chat-activity-loader", pane_id),
+                    tokens.text_muted,
+                    window,
+                    cx,
+                ))
+            })
+            .when(!failed && (!animate || cx.reduce_motion()), |status| {
+                status.child(sidebar_loader(0.0, tokens.text_muted))
+            })
+            .child(
+                div()
+                    .text_color(if failed {
+                        tokens.block_failure
+                    } else {
+                        tokens.text_secondary
+                    })
+                    .text_size(px(13.0))
+                    .min_w_0()
+                    .truncate()
+                    .child(label.clone()),
+            )
+            .children(timer)
+    }
+
+    fn open_project_script_form(
+        &mut self,
+        pane_id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Script name"));
+        let command =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Command, e.g. cargo test"));
+        name.update(cx, |state, cx| state.focus(window, cx));
+        self.project_script_form = Some((pane_id, name, command));
+        cx.notify();
+    }
+
+    fn save_project_script(&mut self, cx: &mut Context<Self>) {
+        let Some((pane, name, command)) = &self.project_script_form else {
+            return;
+        };
+        let name = name.read(cx).value().trim().to_owned();
+        let command = command.read(cx).value().trim().to_owned();
+        if name.is_empty() || name.len() > 128 || command.is_empty() || command.len() > 4096 {
+            return;
+        }
+        let Some(&(project, _, _)) = self.pane_index.get(pane) else {
+            return;
+        };
+        let scripts = self
+            .settings
+            .project_scripts
+            .entry(self.projects[project].path.clone())
+            .or_default();
+        if scripts.len() >= 32 {
+            return;
+        }
+        scripts.push(settings::ProjectScript { name, command });
+        self.project_script_form = None;
+        self.schedule_workspace_save(cx);
+        cx.notify();
+    }
+
+    fn run_project_script(
+        &mut self,
+        source: usize,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(&(project, _, _)) = self.pane_index.get(&source) else {
+            return;
+        };
+        let Some(script) = self
+            .settings
+            .project_scripts
+            .get(&self.projects[project].path)
+            .and_then(|s| s.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let next_id = self.next_id;
+        self.create_project_session(project, SessionKind::Terminal, window, cx);
+        if self.focused_pane_id != Some(next_id) {
+            return;
+        }
+        let Some(input) = self.pane_ref(next_id).and_then(|p| p.input_state.clone()) else {
+            return;
+        };
+        set_input_text(&input, script.command, window, cx);
+        self.execute_pane_input(next_id, window, cx);
+    }
+
+    fn open_project_editor(
+        &mut self,
+        pane_id: usize,
+        selected: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(directory) = self
+            .pane_ref(pane_id)
+            .map(|pane| self.agent_working_directory(pane))
+        else {
+            return;
+        };
+        let explicit_selection = selected.is_some();
+        let preferred = selected.or_else(|| self.settings.preferred_editor.clone());
+        self.editor_picker_open = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let (editors, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let editors = Self::discover_project_editors();
+                    let editor = Self::preferred_project_editor(&editors, preferred.as_deref());
+                    let result = if let Some((name, executable)) = editor {
+                        std::process::Command::new(executable)
+                            .arg(&directory)
+                            .spawn()
+                            .map(|_| Some(name.clone()))
+                    } else {
+                        paths::open_in_file_manager(&directory).map(|_| None)
+                    };
+                    (editors, result)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.available_editors = editors;
+                match result {
+                    Ok(Some(name))
+                        if explicit_selection || this.settings.preferred_editor.is_none() =>
+                    {
+                        this.settings.preferred_editor = Some(name);
+                        this.schedule_workspace_save(cx);
+                    }
+                    Err(error) => window.push_notification(
+                        Notification::new()
+                            .title("Could not open project")
+                            .message(error.to_string())
+                            .with_type(NotificationType::Error),
+                        cx,
+                    ),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_project_editors(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let editors = cx
+                .background_executor()
+                .spawn(async { Self::discover_project_editors() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.available_editors = editors;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn preferred_project_editor<'a>(
+        editors: &'a [(String, PathBuf)],
+        preferred: Option<&str>,
+    ) -> Option<&'a (String, PathBuf)> {
+        editors
+            .iter()
+            .find(|(name, _)| preferred == Some(name.as_str()))
+            .or_else(|| editors.first())
+    }
+}
